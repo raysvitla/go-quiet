@@ -18,28 +18,30 @@ cd mac
 open "build/Go Quiet.app"
 ```
 
-The build is signed with a Developer ID certificate (team `832S87KLQ8`), with the hardened runtime on and no entitlements, so library validation is on too. The build script finds the certificate in the keychain and fails if it is not there.
+Before the first build, set your Apple team ID and a bundle ID prefix in [`Sources/GoQuietShared/Owner.swift`](Sources/GoQuietShared/Owner.swift). The build refuses to run while they are placeholders. The build is signed with that team's Developer ID certificate, with the hardened runtime on and no entitlements, so library validation is on too. The build script finds the certificate in the keychain and fails if it is not there.
+
+Below, `<prefix>` stands for your `bundleIDPrefix`: the app is `<prefix>`, the helper is `<prefix>.helper`.
 
 Move the app to `/Applications` if you like. The first time you press the button, the app asks to install its helper, and macOS asks for your password once. After that there is no further prompt: rebuilding the app does not need a reinstall, because the helper trusts a signer, not a particular build. Only a new helper version does (the app says "The helper needs an update").
 
 What that password approves, exactly:
 
 - No script and no file from the build folder is run as root. The app sends macOS one fixed command made of system tools. To read it before typing a password: `"build/Go Quiet.app/Contents/MacOS/GoQuiet" --print-install-command`.
-- The command copies the helper into a folder only root can touch, has `/usr/bin/codesign` check that copy against a fixed identity (Developer ID, team `832S87KLQ8`, identifier `com.raysvitla.goquiet.helper`), and only then runs it. A helper that was swapped, re-signed by someone else or altered fails the check and nothing is installed.
+- The command copies the helper into a folder only root can touch, has `/usr/bin/codesign` check that copy against a fixed identity (Developer ID, your team, identifier `<prefix>.helper`), and only then runs it. A helper that was swapped, re-signed by someone else or altered fails the check and nothing is installed.
 - The root-owned copy checks its own signature once more, then installs itself to `/Library/PrivilegedHelperTools`.
 
-Who the helper trusts is not negotiated at install. Team ID and bundle IDs are constants in `Sources/GoQuietShared/Constants.swift`, compiled into both the app and the helper.
+Who the helper trusts is not negotiated at install. Team ID and bundle IDs come from `Sources/GoQuietShared/Owner.swift` and are compiled into both the app and the helper.
 
 **Updating or removing the helper is refused while a session runs.** The install stages the new binary and launchd file first, takes a lock that stops new sessions, stops the old helper, checks again that nothing is blocked, and only then swaps. If the new helper does not start, the previous one is put back and restarted.
 
-**Building under another team.** Change `teamID` in `Constants.swift` to your own and have a "Developer ID Application" certificate for it in your keychain. Without a paid Apple Developer account this build cannot be signed in a way the helper accepts.
+**Building under your own team.** Set `teamID` and `bundleIDPrefix` in `Owner.swift` and have a "Developer ID Application" certificate for that team in your keychain. Without a paid Apple Developer account this build cannot be signed in a way the helper accepts. Step by step: [HANDOFF.md](../HANDOFF.md#sign-with-your-own-team).
 
 ## If the Mac is stuck offline
 
 This ends any session and takes the block down. It reads pf back afterwards and tells you, separately, whether the rules are really gone and whether pf was handed back (exit status 0 only if both):
 
 ```sh
-sudo /Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper --panic
+sudo /Library/PrivilegedHelperTools/<prefix>.helper --panic
 ```
 
 If the helper binary is gone or broken, the same by hand. Run the lines in this order:
@@ -49,7 +51,7 @@ sudo rm -f "/Library/Application Support/GoQuiet/session.json"     # 1. forget t
 sudo pfctl -a com.apple/000.goquiet -F all                          # 2. remove the block rules
 sudo pfctl -a com.apple/000.goquiet -sr                             # 3. check: this must print nothing
 # 4. give back Go Quiet's "keep pf on" reference, and only that one:
-sudo sh -c 'T=/var/run/com.raysvitla.goquiet.pftoken; [ -f $T ] && pfctl -X "$(cat $T)" && rm -f $T'
+sudo sh -c 'T=/var/run/<prefix>.pftoken; [ -f $T ] && pfctl -X "$(cat $T)" && rm -f $T'
 ```
 
 Step 4 does not affect connectivity. It only stops Go Quiet from holding pf enabled; other tools' references are untouched. (The first helper version used the anchor `com.apple/goquiet`; flush that one too if you had it.)
@@ -61,7 +63,7 @@ When a session ends and the rules cannot be removed, the helper does not pretend
 To remove everything:
 
 ```sh
-sudo /Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper --uninstall
+sudo /Library/PrivilegedHelperTools/<prefix>.helper --uninstall
 ```
 
 It refuses while a session is running (wait, or use `--panic` first). Otherwise it verifies that pf is clean, stops the helper, checks that launchd really stopped it, verifies pf again, and only then removes files, the helper binary last. If any step fails it removes nothing and restarts the helper, so the retries and the recovery command stay available.
@@ -78,7 +80,7 @@ Three ways were on the table.
 
 The pieces:
 
-- **The helper** is a small root LaunchDaemon (`/Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper`, started by `/Library/LaunchDaemons/com.raysvitla.goquiet.helper.plist`, `RunAtLoad` and `KeepAlive`). It is a copy outside the app, so moving or deleting the app cannot strand a session.
+- **The helper** is a small root LaunchDaemon (`/Library/PrivilegedHelperTools/<prefix>.helper`, started by `/Library/LaunchDaemons/<prefix>.helper.plist`, `RunAtLoad` and `KeepAlive`). It is a copy outside the app, so moving or deleting the app cannot strand a session.
 - **The state file** `/Library/Application Support/GoQuiet/session.json` (root-owned) holds the start and end time. It is the single source of truth. Every 2 seconds, and at every start, the helper brings pf in line with it:
   - valid and not over: make sure the block rules are loaded and pf is on;
   - over, missing, unreadable, longer than 24 hours, or starting in the future: delete the file, remove the rules, and read pf back to confirm they are gone.
@@ -117,7 +119,7 @@ What survives what:
 - **A few seconds at boot.** After a reboot mid-session the network is up for a moment before the helper re-applies the block.
 - **The password prompt is still shown by the app.** Root checks the helper's signature against a fixed identity, so a fake helper is not installed. But a program already running as you could put a look-alike app in front of you that asks for your password for something else entirely. No app-shown prompt can rule that out; an install through System Settings does (next section).
 - **A Debug build is a trusted client too.** It is signed the same way and accepts `--debug-start`. Build it for testing, then rebuild Release; do not leave it around.
-- **Not notarized.** Fine for a build made on this Mac. A copy downloaded elsewhere would be stopped by Gatekeeper.
+- **Not notarized.** Fine for a build made on the Mac that runs it. A copy downloaded elsewhere would be stopped by Gatekeeper.
 - **Local network is off too:** AirDrop, AirPlay, printers, a NAS.
 - **One session for the whole Mac.** History is per user.
 - **Not yet run on a real machine:** the new install path as root, and the pf read-back. If a correct block is reported as unverified on a clean Mac, the read-back format is the first suspect.

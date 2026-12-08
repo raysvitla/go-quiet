@@ -4,18 +4,19 @@ public enum GQ {
     /// Bump when the helper's behaviour or XPC protocol changes; the app asks to reinstall on mismatch.
     public static let helperVersion = 3
 
-    public static let helperLabel = "com.raysvitla.goquiet.helper"
-    public static let helperPath = "/Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper"
-    public static let daemonPlistPath = "/Library/LaunchDaemons/com.raysvitla.goquiet.helper.plist"
+    // Every ID below is derived from Owner.swift. Do not hard-code IDs here.
+    public static let helperLabel = Owner.bundleIDPrefix + ".helper"
+    public static let helperPath = "/Library/PrivilegedHelperTools/" + helperLabel
+    public static let daemonPlistPath = "/Library/LaunchDaemons/" + helperLabel + ".plist"
 
     /// Root-owned. The only thing that keeps a session alive across quit and reboot.
     public static let stateDir = "/Library/Application Support/GoQuiet"
     public static let statePath = stateDir + "/session.json"
 
     // Who is trusted. Fixed here at build time, never taken from whoever asks.
-    // Building under another Apple Developer team means changing `teamID`.
-    public static let teamID = "832S87KLQ8"
-    public static let appBundleID = "com.raysvitla.goquiet"
+    // Set in Owner.swift.
+    public static let teamID = Owner.teamID
+    public static let appBundleID = Owner.bundleIDPrefix
     /// Apple's standard Developer ID requirement, pinned to one identifier and one team.
     private static func developerID(_ identifier: String) -> String {
         "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(teamID)\""
@@ -42,7 +43,7 @@ public enum GQ {
     /// Anchors used by earlier versions. Cleared along with the current one.
     public static let pfLegacyAnchors = ["com.apple/goquiet"]
     /// Lives in /var/run, which is wiped at boot together with pf's own state.
-    public static let pfTokenPath = "/var/run/com.raysvitla.goquiet.pftoken"
+    public static let pfTokenPath = "/var/run/" + Owner.bundleIDPrefix + ".pftoken"
 
     public static let maxSessionSeconds: TimeInterval = 24 * 3600
     public static let minSessionSeconds: TimeInterval = 5

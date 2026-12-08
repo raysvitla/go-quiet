@@ -18,12 +18,14 @@ cd mac && swift test
 
 Run before every commit. Logic belongs here, not in UI runs.
 
+Without a Developer ID certificate, `SIGN_ID=- ./scripts/build.sh` builds and signs ad hoc; it stops at the pinned-requirement check by design, which proves the IDs from `Owner.swift` reached the bundle.
+
 Checks that need no root and no session, after a build:
 
 ```sh
 "build/Go Quiet.app/Contents/MacOS/GoQuiet" --print-install-command    # the exact text that would run as root
 codesign --verify --strict "build/Go Quiet.app"
-codesign -dvv "build/Go Quiet.app" 2>&1 | grep -E "flags|TeamIdentifier"   # flags=0x10000(runtime), team 832S87KLQ8
+codesign -dvv "build/Go Quiet.app" 2>&1 | grep -E "flags|TeamIdentifier"   # flags=0x10000(runtime), your team from Owner.swift
 ```
 
 The build script itself fails if the app or the helper does not meet the pinned requirements. To see the pin refuse things, copy the helper out of the app, re-sign the copy ad hoc (or append a byte), and run the `codesign --verify … -R=…` line from the install command on it:
@@ -32,7 +34,7 @@ The build script itself fails if the app or the helper does not meet the pinned 
 "build/Go Quiet.app/Contents/MacOS/GoQuietHelper" --print-requirement helper     # the pinned helper identity
 ```
 
-## full: the real block (about 3 minutes, by hand, needs Ray's password once)
+## full: the real block (about 3 minutes, by hand, needs the admin password once)
 
 Short sessions exist only in a Debug build. A Release build ignores the debug flags.
 
@@ -55,7 +57,7 @@ Debug flags (launch arguments, Debug build only):
 
 Any build: `--preview idle|choosing|quiet|escape|back|recovery|unverified` shows one screen with made-up data, for screenshots. No helper call, nothing saved.
 
-Keep N at 60 to 120. If anything goes wrong: `sudo /Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper --panic`.
+Keep N at 60 to 120. If anything goes wrong: `sudo /Library/PrivilegedHelperTools/<prefix>.helper --panic`.
 
 The Debug and the Release app are signed by the same Developer ID, so one install serves both. When the tests are done, run `./scripts/build.sh` again so the Debug app (which accepts `--debug-start`) does not stay in `build/`.
 
@@ -67,6 +69,6 @@ Things worth checking by hand during a debug session:
 - `sudo pfctl -a com.apple/000.goquiet -F all` (rules are back within 2 seconds);
 - from another user account or `sudo -u nobody`, the helper refuses the connection.
 
-## tour (screenshots, only before showing Ray)
+## tour (screenshots, only before showing it to people)
 
 Capture the window idle, choosing, in session and on the "you're back" screen into `docs/screenshots/`. Replace the old set, do not add runs.

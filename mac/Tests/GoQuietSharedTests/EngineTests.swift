@@ -2,10 +2,11 @@ import XCTest
 @testable import GoQuietShared
 
 final class FakeFirewall: Firewall {
-    var on = false, applies = 0, clears = 0, failApply = false
+    var on = false, applies = 0, clears = 0, failApply = false, failClear = false
+    var verdict: Enforcement?
     func apply() throws { if failApply { throw NSError(domain: "pf", code: 1) }; on = true; applies += 1 }
-    func clear() { on = false; clears += 1 }
-    func isEnforced() -> Bool { on }
+    func clear() -> Bool { clears += 1; if failClear { return false }; on = false; return true }
+    func enforcement() -> Enforcement { on ? (verdict ?? .enforced) : .off }
 }
 
 final class FakeStore: StateStore {
@@ -20,7 +21,7 @@ final class EngineTests: XCTestCase {
     lazy var engine = SessionEngine(firewall: fw, store: store, now: { self.clock })
 
     func testStartBlocksAndEndRestores() {
-        let s = engine.start(seconds: 1500)
+        let s = engine.start(seconds: 1500, ownerUID: 501)
         XCTAssertTrue(s.active); XCTAssertTrue(s.enforced); XCTAssertTrue(fw.on)
         clock += 1499
         XCTAssertTrue(engine.reconcile().active)
@@ -30,7 +31,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testRebootMidSessionReapplies() {
-        _ = engine.start(seconds: 3000)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
         // Reboot: pf forgets everything, the helper starts fresh, the file is still there.
         fw.on = false
         let fresh = SessionEngine(firewall: fw, store: store, now: { self.clock + 600 })
@@ -38,7 +39,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testRebootAfterEndRestores() {
-        _ = engine.start(seconds: 60)
+        _ = engine.start(seconds: 60, ownerUID: 501)
         let fresh = SessionEngine(firewall: fw, store: store, now: { self.clock + 4000 })
         XCTAssertFalse(fresh.reconcile().active)
         XCTAssertFalse(fw.on); XCTAssertEqual(store.stored, .none)
@@ -72,38 +73,66 @@ final class EngineTests: XCTestCase {
     }
 
     func testStateFileRemovedByRecoveryCommandEndsSession() {
-        _ = engine.start(seconds: 3000)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
         store.stored = .none
         XCTAssertFalse(engine.reconcile().active); XCTAssertFalse(fw.on)
     }
 
     func testRulesRemovedMidSessionComeBack() {
-        _ = engine.start(seconds: 3000)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
         fw.on = false
         XCTAssertTrue(engine.reconcile().enforced)
     }
 
     func testCannotStartTwiceOrOutOfRange() {
-        _ = engine.start(seconds: 3000)
-        let again = engine.start(seconds: 10)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
+        let again = engine.start(seconds: 10, ownerUID: 501)
         XCTAssertNotNil(again.error)
         XCTAssertEqual(again.session?.endsAt, clock + 3000, "a second start must not shorten the session")
         store.stored = .none
-        XCTAssertNotNil(engine.start(seconds: 2 * 86400).error)
-        XCTAssertNotNil(engine.start(seconds: 1).error)
+        XCTAssertNotNil(engine.start(seconds: 2 * 86400, ownerUID: 501).error)
+        XCTAssertNotNil(engine.start(seconds: 1, ownerUID: 501).error)
         XCTAssertFalse(engine.reconcile().active)
     }
 
     func testApplyFailureIsReportedAndRetried() {
         fw.failApply = true
-        let s = engine.start(seconds: 600)
-        XCTAssertTrue(s.active); XCTAssertFalse(s.enforced); XCTAssertNotNil(s.error)
+        let s = engine.start(seconds: 600, ownerUID: 501)
+        XCTAssertTrue(s.active); XCTAssertFalse(s.enforced); XCTAssertNotNil(s.error); XCTAssertNil(s.unverified)
         fw.failApply = false
         XCTAssertTrue(engine.reconcile().enforced)
     }
 
+    func testFailedCleanupIsReportedAndRetriedUntilVerified() {
+        _ = engine.start(seconds: 60, ownerUID: 501)
+        fw.failClear = true
+        clock += 61
+        let before = fw.clears
+        var s = engine.reconcile()
+        XCTAssertFalse(s.active); XCTAssertTrue(s.cleanupPending); XCTAssertNotNil(s.error); XCTAssertTrue(fw.on)
+        s = engine.reconcile()
+        XCTAssertTrue(s.cleanupPending, "still not clear: keep saying so")
+        XCTAssertEqual(fw.clears, before + 2, "and keep trying")
+        XCTAssertNotNil(engine.start(seconds: 60, ownerUID: 501).error, "no new session on top of a stuck block")
+        fw.failClear = false
+        s = engine.reconcile()
+        XCTAssertFalse(s.cleanupPending); XCTAssertNil(s.error); XCTAssertFalse(fw.on)
+        let n = fw.clears
+        engine.reconcile()
+        XCTAssertEqual(fw.clears, n, "verified clear: stop calling pfctl")
+    }
+
+    func testUnverifiedIsNotReportedAsEnforced() {
+        fw.verdict = .unverified("another tool owns the main ruleset")
+        let s = engine.start(seconds: 600, ownerUID: 501)
+        XCTAssertTrue(s.active); XCTAssertFalse(s.enforced)
+        XCTAssertEqual(s.unverified, "another tool owns the main ruleset")
+        fw.verdict = nil
+        XCTAssertTrue(engine.reconcile().enforced); XCTAssertNil(engine.reconcile().unverified)
+    }
+
     func testEscapeHatch() {
-        _ = engine.start(seconds: 3000)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
         XCTAssertNotNil(engine.confirmEarlyEnd().error, "no early end without the sentence")
         XCTAssertNotNil(engine.requestEarlyEnd(phrase: "let me out").error)
         let r = engine.requestEarlyEnd(phrase: "  i am choosing to go back  online now. ")
@@ -115,7 +144,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testEscapeHatchCancelAndExpiry() {
-        _ = engine.start(seconds: 3000)
+        _ = engine.start(seconds: 3000, ownerUID: 501)
         _ = engine.requestEarlyEnd(phrase: GQ.earlyEndPhrase)
         XCTAssertNil(engine.cancelEarlyEnd().session?.earlyUnlockAt)
         _ = engine.requestEarlyEnd(phrase: GQ.earlyEndPhrase)
@@ -136,6 +165,118 @@ final class EngineTests: XCTestCase {
         fs.delete()
         XCTAssertEqual(fs.load(), .none)
         try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
+    }
+}
+
+/// The service boundary: what a client can send, and who it is.
+final class ServiceTests: XCTestCase {
+    var fw = FakeFirewall(), store = FakeStore(), clock = 1_000_000.0
+    lazy var engine = SessionEngine(firewall: fw, store: store, now: { self.clock })
+    lazy var service = HelperService(engine: engine)
+    let ray = Caller(uid: 501, consoleUID: 501)
+
+    func testBadDurationsAreRefusedWithoutCrashing() {
+        for bad in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -1, 0, 4.9, 1e300, GQ.maxSessionSeconds + 1, -.greatestFiniteMagnitude] {
+            let s = service.start(seconds: bad, caller: ray)
+            XCTAssertNotNil(s.error, "\(bad)"); XCTAssertFalse(s.active); XCTAssertFalse(fw.on)
+        }
+        XCTAssertEqual(store.stored, .none)
+        XCTAssertTrue(service.start(seconds: 1500, caller: ray).enforced)
+    }
+
+    func testOnlyTheConsoleUserCanStart() {
+        for stranger in [Caller(uid: 502, consoleUID: 501), Caller(uid: 501, consoleUID: nil), Caller(uid: 0, consoleUID: 0), Caller(uid: 0, consoleUID: 501)] {
+            let s = service.start(seconds: 600, caller: stranger)
+            XCTAssertNotNil(s.error); XCTAssertFalse(s.active)
+        }
+        XCTAssertEqual(service.start(seconds: 600, caller: ray).session?.ownerUID, 501)
+    }
+
+    func testEscapeHatchBelongsToTheOwner() {
+        _ = service.start(seconds: 3000, caller: ray)
+        // Fast user switching: someone else is at the screen now, running the genuine app.
+        let other = Caller(uid: 502, consoleUID: 502)
+        XCTAssertNotNil(service.requestEarlyEnd(phrase: GQ.earlyEndPhrase, caller: other).error)
+        XCTAssertNil(service.status().session?.earlyUnlockAt)
+        XCTAssertNotNil(service.requestEarlyEnd(phrase: GQ.earlyEndPhrase, caller: ray).session?.earlyUnlockAt)
+        XCTAssertNotNil(service.cancelEarlyEnd(caller: other).session?.earlyUnlockAt, "a stranger cannot cancel the owner's wait")
+        clock += 61
+        XCTAssertTrue(service.confirmEarlyEnd(caller: other).active, "nor walk through the door the owner opened")
+        XCTAssertTrue(service.confirmEarlyEnd(caller: Caller(uid: 501, consoleUID: 502)).active, "nor can the owner from the background")
+        XCTAssertFalse(service.confirmEarlyEnd(caller: ray).active)
+    }
+
+    func testOversizedPhraseIsRefused() {
+        _ = service.start(seconds: 3000, caller: ray)
+        XCTAssertNotNil(service.requestEarlyEnd(phrase: String(repeating: "a", count: 1_000_000), caller: ray).error)
+    }
+
+    func testStatusFromAnOlderHelperStillDecodes() throws {
+        let v1 = #"{"helperVersion":1,"now":10,"enforced":false}"#
+        let status = try JSONDecoder().decode(HelperStatus.self, from: Data(v1.utf8))
+        XCTAssertEqual(status.helperVersion, 1); XCTAssertFalse(status.cleanupPending); XCTAssertNil(status.session)
+        let round = try JSONDecoder().decode(HelperStatus.self, from: JSONEncoder().encode(service.start(seconds: 600, caller: ray)))
+        XCTAssertEqual(round.session?.ownerUID, 501); XCTAssertTrue(round.enforced)
+    }
+
+    func testStatusNeedsNoIdentity() {
+        _ = service.start(seconds: 3000, caller: ray)
+        XCTAssertTrue(service.status().active)
+    }
+}
+
+/// Reading the live pf configuration. Texts are in the form pfctl prints.
+final class PFJudgeTests: XCTestCase {
+    let rules = """
+    pass quick inet6 proto ipv6-icmp all icmp6-type routersol no state
+    pass out quick inet proto udp from any port = 68 to any port = 67 no state
+    pass quick on lo0 all no state
+    block return out quick all
+    block drop in quick all
+    """
+    let main = """
+    scrub-anchor "com.apple/*" all fragment reassemble
+    anchor "com.apple/*" all
+    """
+    let info = "Status: Enabled for 0 days 00:01:02           Debug: Urgent\n\nState Table                          Total             Rate\n  current entries                        0\n"
+    let siblings = "  com.apple/000.goquiet\n  com.apple/200.AirDrop\n  com.apple/250.ApplicationFirewall\n"
+
+    func judge(expected: String?? = .none, anchor: String?? = .none, main: String?? = .none, info: String?? = .none, siblings: String?? = .none) -> Enforcement {
+        PFRules.judge(expected: expected ?? rules, anchor: anchor ?? rules, main: main ?? self.main, info: info ?? self.info, siblings: siblings ?? self.siblings)
+    }
+    func isUnverified(_ e: Enforcement) -> Bool { if case .unverified = e { return true }; return false }
+
+    func testAllGood() { XCTAssertEqual(judge(), .enforced) }
+
+    func testOrderAndSpacingDoNotMatter() {
+        let shuffled = rules.split(separator: "\n").reversed().map { "  " + $0.replacingOccurrences(of: " ", with: "  ") }.joined(separator: "\n")
+        XCTAssertEqual(judge(anchor: shuffled), .enforced)
+    }
+
+    func testOff() {
+        XCTAssertEqual(judge(anchor: .some(nil)), .off, "pfctl failed")
+        XCTAssertEqual(judge(anchor: ""), .off)
+        XCTAssertEqual(judge(anchor: "block drop in quick all"), .off, "one direction is not a block")
+        XCTAssertEqual(judge(anchor: "block return out quick all"), .off)
+        XCTAssertEqual(judge(anchor: "block return out quick inet from any to 10.0.0.1\nblock drop in quick all"), .off, "a partial rule that merely contains the word block")
+        XCTAssertEqual(judge(info: "Status: Disabled for 0 days 00:00:10"), .off)
+    }
+
+    func testUnverified() {
+        XCTAssertTrue(isUnverified(judge(anchor: "pass quick all\n" + rules)), "an extra rule ahead of the block")
+        XCTAssertTrue(isUnverified(judge(expected: .some(nil))))
+        XCTAssertTrue(isUnverified(judge(info: .some(nil))))
+        XCTAssertTrue(isUnverified(judge(main: .some(nil))))
+        XCTAssertTrue(isUnverified(judge(main: "block drop all\npass out all keep state")), "main ruleset replaced, our anchor is not evaluated")
+        XCTAssertTrue(isUnverified(judge(main: "anchor \"com.apple/*\" inet proto tcp from any to any port = 80")), "conditional parent anchor")
+        XCTAssertTrue(isUnverified(judge(main: "pass out quick all keep state\n" + main)), "an earlier quick pass wins")
+        XCTAssertTrue(isUnverified(judge(siblings: "  com.apple/000.aaa\n  com.apple/000.goquiet\n")), "an anchor evaluated first")
+        XCTAssertTrue(isUnverified(judge(siblings: .some(nil))))
+    }
+
+    func testRuleFileMatchesWhatTheTestsAssume() {
+        XCTAssertTrue(PFRules.text.contains("block return out quick all"))
+        XCTAssertTrue(PFRules.text.contains("block drop in quick all"))
     }
 }
 

@@ -6,11 +6,14 @@ public struct SessionState: Codable, Equatable, Sendable {
     public var id: String
     public var startedAt: Double
     public var endsAt: Double
+    /// The user who started it. Only they can open the escape hatch.
+    public var ownerUID: UInt32?
     /// Set when the escape hatch was opened: the moment the early end becomes allowed.
     public var earlyUnlockAt: Double?
 
-    public init(id: String, startedAt: Double, endsAt: Double, earlyUnlockAt: Double? = nil) {
-        self.id = id; self.startedAt = startedAt; self.endsAt = endsAt; self.earlyUnlockAt = earlyUnlockAt
+    public init(id: String, startedAt: Double, endsAt: Double, ownerUID: UInt32? = nil, earlyUnlockAt: Double? = nil) {
+        self.id = id; self.startedAt = startedAt; self.endsAt = endsAt
+        self.ownerUID = ownerUID; self.earlyUnlockAt = earlyUnlockAt
     }
 
     /// A state is only honoured if it is plainly sane. Anything else is treated
@@ -29,15 +32,34 @@ public struct HelperStatus: Codable, Equatable, Sendable {
     public var helperVersion: Int = GQ.helperVersion
     public var now: Double
     public var session: SessionState?
-    /// True when the block rules are really loaded and pf is on.
+    /// True only when every check on the live pf configuration passed.
     public var enforced: Bool = false
-    /// Why the last call was refused, or why the block could not be applied.
+    /// The rules are loaded, but something in pf means we cannot vouch for the block.
+    public var unverified: String?
+    /// No session, yet the block rules could not be confirmed gone. The helper keeps retrying.
+    public var cleanupPending: Bool = false
+    /// Why the last call was refused, or why the block could not be applied or removed.
     public var error: String?
 
-    public init(now: Double, session: SessionState? = nil, enforced: Bool = false, error: String? = nil) {
-        self.now = now; self.session = session; self.enforced = enforced; self.error = error
+    public init(now: Double, session: SessionState? = nil, enforced: Bool = false, unverified: String? = nil,
+                cleanupPending: Bool = false, error: String? = nil) {
+        self.now = now; self.session = session; self.enforced = enforced
+        self.unverified = unverified; self.cleanupPending = cleanupPending; self.error = error
     }
     public var active: Bool { session != nil }
+
+    /// Tolerant of older and newer helpers: an unknown shape must read as
+    /// "wrong version", not as "no helper at all".
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        helperVersion = try c.decodeIfPresent(Int.self, forKey: .helperVersion) ?? 0
+        now = try c.decodeIfPresent(Double.self, forKey: .now) ?? Date().timeIntervalSince1970
+        session = try? c.decodeIfPresent(SessionState.self, forKey: .session)
+        enforced = (try? c.decodeIfPresent(Bool.self, forKey: .enforced)) ?? false
+        unverified = try? c.decodeIfPresent(String.self, forKey: .unverified)
+        cleanupPending = (try? c.decodeIfPresent(Bool.self, forKey: .cleanupPending)) ?? false
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
 }
 
 @objc public protocol GoQuietHelperXPC {
@@ -49,12 +71,20 @@ public struct HelperStatus: Codable, Equatable, Sendable {
     func confirmEarlyEnd(reply: @escaping (Data) -> Void)
 }
 
+public enum Enforcement: Equatable, Sendable {
+    /// Our rules are the ones loaded, pf is on, and nothing is evaluated ahead of them.
+    case enforced
+    /// Our rules are loaded and pf is on, but the surrounding configuration could not be confirmed.
+    case unverified(String)
+    case off
+}
+
 public protocol Firewall {
     /// Load the block rules and make sure pf is on. Safe to call repeatedly.
     func apply() throws
-    /// Remove the block rules. Must not throw: restoring is best effort, repeated every tick.
-    func clear()
-    func isEnforced() -> Bool
+    /// Remove the block rules. Returns true only when their absence was confirmed.
+    func clear() -> Bool
+    func enforcement() -> Enforcement
 }
 
 public enum StoredState: Equatable {
@@ -91,8 +121,8 @@ public final class SessionEngine {
     private let firewall: Firewall
     private let store: StateStore
     private let now: () -> Double
-    /// False until we have cleared the anchor ourselves at least once since the
-    /// last time a block may have been loaded (covers a crash or a fresh boot).
+    /// True only after the firewall confirmed the rules are gone, and nothing has
+    /// been applied since. While false and no session runs, every tick tries again.
     private var knownClear = false
     private var lastApplyError: String?
 
@@ -106,43 +136,42 @@ public final class SessionEngine {
         let t = now()
         switch store.load() {
         case .none:
-            restore()
+            break
         case .corrupt:
-            store.delete(); restore()
+            store.delete()
         case .state(let s) where !s.isValid(now: t):
-            store.delete(); restore()
+            store.delete()
         case .state(var s):
             if let unlock = s.earlyUnlockAt, t > unlock + GQ.earlyEndWindowSeconds {
                 s.earlyUnlockAt = nil; try? store.save(s)   // the door closed again
             }
-            var enforced = firewall.isEnforced()
-            if !enforced {
+            var state = firewall.enforcement()
+            if state != .enforced {
                 knownClear = false
-                do { try firewall.apply(); lastApplyError = nil; enforced = firewall.isEnforced() }
+                do { try firewall.apply(); lastApplyError = nil; state = firewall.enforcement() }
                 catch { lastApplyError = "\(error)" }
-                if !enforced && lastApplyError == nil {
-                    lastApplyError = "rules are loaded but another firewall tool has replaced the main pf ruleset"
-                }
             }
-            return HelperStatus(now: t, session: s, enforced: enforced, error: enforced ? nil : lastApplyError)
+            switch state {
+            case .enforced: return HelperStatus(now: t, session: s, enforced: true)
+            case .unverified(let why): return HelperStatus(now: t, session: s, unverified: lastApplyError ?? why)
+            case .off: return HelperStatus(now: t, session: s, error: lastApplyError ?? "the block rules are not loaded")
+            }
         }
-        return HelperStatus(now: t)
+        if !knownClear { knownClear = firewall.clear() }
+        return knownClear ? HelperStatus(now: t)
+            : HelperStatus(now: t, cleanupPending: true, error: "the block could not be removed yet; retrying every 2 seconds")
     }
 
-    private func restore() {
-        if !knownClear { firewall.clear(); knownClear = true }
-    }
-
-    public func start(seconds: Double) -> HelperStatus {
+    /// `seconds` must already be validated by the caller (see `HelperService`).
+    public func start(seconds: Double, ownerUID: UInt32?) -> HelperStatus {
         var status = reconcile()
         guard status.session == nil else { status.error = "a session is already running"; return status }
-        guard seconds.isFinite, seconds >= GQ.minSessionSeconds, seconds <= GQ.maxSessionSeconds else {
-            status.error = "duration out of range"; return status
-        }
+        guard !status.cleanupPending else { return status }
+        guard HelperService.validDuration(seconds) else { status.error = "duration out of range"; return status }
         let t = now()
         // State first, rules second: rules without a state file are cleared on
         // the next tick, a state file without rules is applied on the next tick.
-        do { try store.save(SessionState(id: UUID().uuidString, startedAt: t, endsAt: t + seconds)) }
+        do { try store.save(SessionState(id: UUID().uuidString, startedAt: t, endsAt: t + seconds, ownerUID: ownerUID)) }
         catch { status.error = "could not store the session: \(error)"; return status }
         return reconcile()
     }
@@ -180,5 +209,68 @@ public final class SessionEngine {
     static func normalise(_ s: String) -> String {
         s.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             .split(whereSeparator: { $0 == " " }).joined(separator: " ")
+    }
+}
+
+/// Who is on the other end of an XPC call. Filled in by the daemon from the
+/// connection, never from anything the client says.
+public struct Caller: Equatable, Sendable {
+    public var uid: UInt32
+    /// The user logged in at the screen right now, if any.
+    public var consoleUID: UInt32?
+    public init(uid: UInt32, consoleUID: UInt32?) { self.uid = uid; self.consoleUID = consoleUID }
+}
+
+/// The service boundary: everything a client sends is checked here before it
+/// reaches the engine. The daemon has already verified the client's code signature.
+public final class HelperService {
+    private let engine: SessionEngine
+    public init(engine: SessionEngine) { self.engine = engine }
+
+    public static func validDuration(_ seconds: Double) -> Bool {
+        seconds.isFinite && seconds >= GQ.minSessionSeconds && seconds <= GQ.maxSessionSeconds
+    }
+
+    /// Only the person at the screen may change anything.
+    private func refusal(_ caller: Caller) -> String? {
+        guard let console = caller.consoleUID, console != 0, caller.uid == console else {
+            return "only the user logged in at the screen can do this"
+        }
+        return nil
+    }
+
+    /// The escape hatch belongs to whoever started the session.
+    private func ownerRefusal(_ caller: Caller, _ status: HelperStatus) -> String? {
+        if let reason = refusal(caller) { return reason }
+        if let owner = status.session?.ownerUID, owner != caller.uid { return "this session was started by another user" }
+        return nil
+    }
+
+    private func refused(_ reason: String) -> HelperStatus {
+        var status = engine.reconcile(); status.error = reason; return status
+    }
+
+    public func status() -> HelperStatus { engine.reconcile() }
+
+    public func start(seconds: Double, caller: Caller) -> HelperStatus {
+        if let reason = refusal(caller) { return refused(reason) }
+        guard Self.validDuration(seconds) else { return refused("duration out of range") }
+        return engine.start(seconds: seconds, ownerUID: caller.uid)
+    }
+
+    public func requestEarlyEnd(phrase: String, caller: Caller) -> HelperStatus {
+        if let reason = ownerRefusal(caller, engine.reconcile()) { return refused(reason) }
+        guard phrase.utf8.count <= 500 else { return refused("the sentence does not match") }
+        return engine.requestEarlyEnd(phrase: phrase)
+    }
+
+    public func cancelEarlyEnd(caller: Caller) -> HelperStatus {
+        if let reason = ownerRefusal(caller, engine.reconcile()) { return refused(reason) }
+        return engine.cancelEarlyEnd()
+    }
+
+    public func confirmEarlyEnd(caller: Caller) -> HelperStatus {
+        if let reason = ownerRefusal(caller, engine.reconcile()) { return refused(reason) }
+        return engine.confirmEarlyEnd()
     }
 }

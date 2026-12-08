@@ -60,6 +60,16 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if model.status?.cleanupPending == true {
+                // Never hide this: the session is over but pf still holds the block.
+                Text("The session is over, but the block could not be removed yet. Go Quiet keeps trying. If the internet stays off, run the recovery command from the README.")
+                    .font(.sans(13, weight: 600)).foregroundStyle(T.ink)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(T.lime))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T.ink, lineWidth: 2))
+                    .frame(maxWidth: 560).padding(.bottom, 12)
+            }
             HistoryStrip().opacity(model.screen == .idle ? 1 : 0.25)
 
             HStack(spacing: 0) { T.see; T.hear; T.feel }.frame(height: 10)
@@ -162,9 +172,11 @@ struct QuietView: View {
                 if let session {
                     Text("OFFLINE UNTIL \(Format.time(session.endsAt))").font(.sans(13, weight: 700, width: 80)).tracking(0.6).opacity(0.4)
                 }
-                if session != nil, model.status?.enforced == false {
-                    Text("the block is not active. \(model.status?.error ?? "")")
+                if session != nil, let status = model.status, !status.enforced {
+                    Text(status.unverified.map { "the block could not be verified. \($0)." }
+                         ?? "the block is not active. \(status.error ?? "")")
                         .font(.sans(13, weight: 600)).foregroundStyle(T.ink)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(RoundedRectangle(cornerRadius: 10).fill(T.lime))
                         .frame(maxWidth: 520).padding(.top, 6)
@@ -237,7 +249,7 @@ struct EscapeView: View {
                     .background(Capsule().fill(T.paper)).overlay(Capsule().strokeBorder(T.ink, lineWidth: 2))
                     .focused($focused)
                     .onSubmit { if matches { model.requestEarlyEnd(phrase: typed) } }
-                if let error = model.status?.error, model.status?.enforced == true {
+                if let error = model.escapeError {
                     Text(error).font(.sans(13, weight: 600)).foregroundStyle(T.feel)
                 }
                 HStack(spacing: 18) {

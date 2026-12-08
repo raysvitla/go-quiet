@@ -4,7 +4,7 @@ public enum PFRules {
     /// Everything off except loopback and the plumbing that keeps the Mac's
     /// address alive (DHCP, IPv6 neighbour discovery), so the network is ready
     /// the second the session ends. `block return` makes apps fail at once
-    /// instead of hanging on a timeout.
+    /// instead of hanging on a timeout. None of these rules creates pf state.
     public static let text = """
     # Go Quiet: offline until the session ends. Loaded into anchor \(GQ.pfAnchor).
     pass quick on lo0 all no state
@@ -15,4 +15,40 @@ public enum PFRules {
     block drop in quick all
 
     """
+
+    /// pfctl prints rules one per line. Compare rule sets without caring about order or spacing.
+    public static func ruleSet(_ pfctlOutput: String) -> Set<String> {
+        Set(pfctlOutput.split(separator: "\n").map {
+            $0.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+        }.filter { !$0.isEmpty })
+    }
+
+    /// Decide what the live pf configuration means. Pure, so it can be tested.
+    /// - expected: the rules as pfctl prints them after parsing our rule file (`pfctl -nvf`).
+    /// - anchor: `pfctl -a <anchor> -sr`. main: `pfctl -sr`. info: `pfctl -s info`.
+    /// - siblings: `pfctl -a com.apple -s Anchors`. nil for any command that failed.
+    public static func judge(expected: String?, anchor: String?, main: String?, info: String?, siblings: String?) -> Enforcement {
+        guard let anchor else { return .off }
+        let loaded = ruleSet(anchor)
+        guard loaded.contains("block return out quick all"), loaded.contains("block drop in quick all") else { return .off }
+        guard let info else { return .unverified("pf status could not be read") }
+        guard info.split(separator: "\n").contains(where: { $0.hasPrefix("Status: Enabled") }) else { return .off }
+
+        guard let expected, !ruleSet(expected).isEmpty else { return .unverified("the rule file could not be parsed for comparison") }
+        guard loaded == ruleSet(expected) else { return .unverified("the loaded rules differ from the ones Go Quiet wrote") }
+
+        guard let main else { return .unverified("the main pf ruleset could not be read") }
+        let lines = main.split(separator: "\n").map { $0.split(separator: " ").joined(separator: " ") }
+        guard let at = lines.firstIndex(of: "anchor \"\(GQ.pfParentAnchor)/*\" all") else {
+            return .unverified("another firewall tool has replaced the main pf ruleset, so the block rules are not evaluated")
+        }
+        if lines[..<at].contains(where: { $0.hasPrefix("pass") && $0.contains(" quick") }) {
+            return .unverified("a rule in the main pf ruleset lets traffic through before the block is reached")
+        }
+        guard let siblings else { return .unverified("the other pf anchors could not be listed") }
+        let ahead = siblings.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix(GQ.pfParentAnchor + "/") && $0 < GQ.pfAnchor }
+        if let first = ahead.first { return .unverified("pf anchor \(first) is evaluated before the block") }
+        return .enforced
+    }
 }

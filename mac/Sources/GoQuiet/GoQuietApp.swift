@@ -12,7 +12,16 @@ struct GoQuietApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
 
-    init() { Fonts.register() }
+    init() {
+        if CommandLine.arguments.contains("--print-install-command") {
+            // For anyone who wants to read what will run as root before typing a password.
+            switch Installer.rootCommand() {
+            case .success(let command): print(command); exit(0)
+            case .failure(let refusal): print(refusal.message); exit(1)
+            }
+        }
+        Fonts.register()
+    }
 
     var body: some Scene {
         Window("Go Quiet", id: "main") {

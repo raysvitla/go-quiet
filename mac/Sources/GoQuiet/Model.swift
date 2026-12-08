@@ -25,7 +25,7 @@ final class Model: ObservableObject {
     private var timer: Timer?
     private var refreshing = false
     private var pendingDebugStart: Double?
-    private let debugSeconds: Double?
+    private var debugSeconds: Double?
 
     private static var historyURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("GoQuiet")
@@ -34,7 +34,10 @@ final class Model: ObservableObject {
     }
 
     init() {
-        // Debug only: `--debug-seconds 90` adds a short duration, `--debug-start 90` starts one at launch.
+        // Debug builds only (./scripts/build.sh debug): `--debug-seconds 90` adds a short
+        // duration, `--debug-start 90` starts one at launch. A Release build ignores both,
+        // so the real app cannot be launched by another program to start a session.
+        #if DEBUG
         func arg(_ name: String) -> Double? {
             let a = CommandLine.arguments
             guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
@@ -42,6 +45,9 @@ final class Model: ObservableObject {
         }
         debugSeconds = arg("--debug-seconds") ?? arg("--debug-start")
         pendingDebugStart = arg("--debug-start")
+        #else
+        debugSeconds = nil
+        #endif
         if let i = CommandLine.arguments.firstIndex(of: "--preview"), i + 1 < CommandLine.arguments.count {
             preview(CommandLine.arguments[i + 1])
             return
@@ -171,15 +177,25 @@ final class Model: ObservableObject {
         for i in history.indices where history[i].endedAt != nil { history[i].seen = true }
         save()
         backEntry = nil
-        withAnimation(T.ease(0.9)) { screen = again && helperReady ? .choosing : .idle }
+        withAnimation(T.ease(0.9)) { screen = !again ? .idle : (helperReady ? .choosing : .setup) }
     }
 
-    func requestEarlyEnd(phrase: String) { Task { take(await client.requestEarlyEnd(phrase: phrase)) } }
+    /// Why the helper refused the last escape-hatch call (wrong sentence, not the owner, too early).
+    @Published var escapeError: String?
+
+    private func escape(_ call: @escaping () async -> HelperStatus?) {
+        Task {
+            let result = await call()
+            escapeError = result?.session == nil ? nil : result?.error
+            take(result)
+        }
+    }
+    func requestEarlyEnd(phrase: String) { escape { await self.client.requestEarlyEnd(phrase: phrase) } }
     func cancelEarlyEnd() {
         escapeOpen = false
-        Task { take(await client.cancelEarlyEnd()) }
+        escape { await self.client.cancelEarlyEnd() }
     }
-    func confirmEarlyEnd() { Task { take(await client.confirmEarlyEnd()) } }
+    func confirmEarlyEnd() { escape { await self.client.confirmEarlyEnd() } }
 }
 
 enum Format {

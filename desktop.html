@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go Quiet — desktop</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,200..800&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#fbf6ea; --paper-2:#f3ecdb; --ink:#141210; --ink-soft:rgba(20,18,16,.58);
+  --pink:#ffa7f0; --lime:#d9f27a; --see:#1d4ed8; --hear:#f5c518; --feel:#e0452b;
+  --sans:"Bricolage Grotesque","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --serif:"Instrument Serif",Georgia,serif;
+  --heavy:"Helvetica Neue",Helvetica,Arial,sans-serif;
+  --line:2px solid var(--ink);
+  --stk:6px 6px 0 -2px var(--paper),6px 6px 0 0 var(--ink);
+  --stk-sm:4px 4px 0 -2px var(--paper),4px 4px 0 0 var(--ink);
+  --spring:cubic-bezier(.34,1.45,.5,1);
+  --out:cubic-bezier(.16,1,.3,1);
+  --inout:cubic-bezier(.65,0,.35,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:#0b0a09;font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}
+#stage{position:absolute;left:50%;top:50%;width:1440px;height:900px;transform-origin:50% 50%;overflow:hidden;background:var(--paper)}
+
+/* wallpaper: the three bands */
+.wall{position:absolute;inset:0;display:flex;flex-direction:column;transition:filter 1.6s var(--inout)}
+.wall div{flex:1;display:flex;align-items:center;overflow:hidden;font-family:var(--heavy);font-weight:900;font-size:330px;letter-spacing:-.03em;line-height:.72;white-space:nowrap}
+.wall .s{background:var(--see);color:var(--paper)}
+.wall .h{background:var(--hear);color:var(--ink)}
+.wall .f{background:var(--feel);color:var(--paper)}
+.wall span{padding-left:40px}
+.dim{position:absolute;inset:0;background:var(--ink);opacity:0;transition:opacity 1.6s var(--inout);z-index:6;pointer-events:none}
+#stage.quiet .dim{opacity:1}
+.ripple{position:absolute;z-index:6;left:720px;top:470px;width:100px;height:100px;margin:-50px 0 0 -50px;border-radius:50%;background:var(--ink);transform:scale(0);pointer-events:none}
+.ripple.go{transition:transform 1.3s cubic-bezier(.3,0,.1,1)}
+
+/* menu bar */
+.menubar{position:absolute;z-index:30;left:0;right:0;top:0;height:30px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 16px;background:rgba(251,246,234,.92);border-bottom:var(--line);font-size:14px;font-weight:600;transition:background 1.2s var(--inout),color 1.2s var(--inout)}
+#stage.night .menubar{background:var(--ink);color:var(--paper);border-color:rgba(251,246,234,.15)}
+.mb-l,.mb-r{display:flex;align-items:center;gap:20px}
+.mb-l .logo{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;position:relative}
+.mb-l .logo::after{content:"";position:absolute;inset:3px;border-radius:50%;background:currentColor}
+.mb-l b{font-weight:800;font-stretch:85%}
+.mb-l span{font-weight:500}
+.gq{width:20px;height:20px;border-radius:50%;background:var(--pink);border:2px solid var(--ink);box-shadow:2px 2px 0 0 var(--ink);cursor:pointer;position:relative;transition:transform .2s}
+.gq.pulse::after{content:"";position:absolute;inset:-7px;border-radius:50%;border:2px solid var(--pink);animation:gqp 1s var(--out) 2}
+@keyframes gqp{from{transform:scale(.6);opacity:1}to{transform:scale(1.5);opacity:0}}
+.gq.down{transform:translate(2px,2px);box-shadow:0 0 0 0 var(--ink)}
+#stage.night .gq{border-color:var(--paper);box-shadow:2px 2px 0 0 var(--paper)}
+.wifi{display:flex;align-items:center;justify-content:flex-end;gap:6px;position:relative;min-width:18px;transition:min-width .5s var(--out) .3s}
+.wifi.off{min-width:54px}
+.wifi svg{width:18px;height:14px}
+.wifi svg path{transition:opacity .4s var(--out)}
+.wifi.off svg path:nth-child(1){opacity:0;transition-delay:0s}
+.wifi.off svg path:nth-child(2){opacity:0;transition-delay:.15s}
+.wifi.off svg path:nth-child(3){opacity:0;transition-delay:.3s}
+.wifi .offl{position:absolute;right:0;font-family:var(--serif);font-style:italic;font-weight:400;font-size:16px;opacity:0;transition:opacity .5s var(--out) .45s;white-space:nowrap}
+.wifi.off .offl{opacity:1}
+.batt{display:flex;align-items:center;gap:2px}
+.batt i{display:block;width:24px;height:12px;border:2px solid currentColor;border-radius:4px;padding:1.5px}
+.batt i::after{content:"";display:block;height:100%;width:70%;background:currentColor;border-radius:1px}
+
+/* windows */
+.win{position:absolute;z-index:10;background:#fff;border:var(--line);border-radius:14px;box-shadow:var(--stk);overflow:hidden;
+  transition:transform 1s var(--inout),opacity .9s var(--inout),filter .9s var(--inout)}
+.win .tb{height:34px;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:var(--line);background:var(--paper-2);font-size:13px;font-weight:700}
+.win .tb i{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--ink);background:#fff}
+.win .tb i:nth-child(1){background:var(--feel)}.win .tb i:nth-child(2){background:var(--hear)}.win .tb i:nth-child(3){background:var(--lime)}
+.win .tb .t{margin-left:10px}
+#stage.away .win{filter:blur(14px);opacity:0}
+#stage.away #wChat{transform:translate(-520px,40px) rotate(-6deg) scale(.9)}
+#stage.away #wBrowser{transform:translate(620px,-60px) rotate(5deg) scale(.9)}
+#stage.away #wMail{transform:translate(-200px,520px) rotate(4deg) scale(.9)}
+#stage.away .dock{transform:translate(-50%,140px)}
+
+#wChat{left:48px;top:62px;width:430px;height:540px;transform:rotate(-1.2deg)}
+.chat{display:grid;grid-template-columns:170px 1fr;height:calc(100% - 34px)}
+.chat .side{border-right:var(--line);padding:8px 0;background:#fff}
+.chat .row{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;font-size:13.5px;font-weight:600}
+.chat .row.on{background:var(--pink)}
+.badge{min-width:24px;height:22px;padding:0 6px;border-radius:99px;background:var(--feel);color:#fff;border:1.5px solid var(--ink);font-size:12px;font-weight:800;display:grid;place-items:center}
+.badge.bump{animation:bump .35s var(--spring)}
+@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.35)}100%{transform:scale(1)}}
+.chat .main{padding:14px;display:flex;flex-direction:column;gap:9px;background:var(--paper)}
+.msg{max-width:84%;padding:8px 12px;border:1.5px solid var(--ink);border-radius:14px;font-size:13px;line-height:1.3;background:#fff}
+.msg.me{align-self:flex-end;background:var(--lime)}
+.typing{font-family:var(--serif);font-style:italic;font-size:15px;opacity:.6;margin-top:auto}
+
+#wBrowser{left:420px;top:104px;width:800px;height:560px;transform:rotate(.8deg)}
+.tabs{display:flex;gap:3px;padding:6px 8px 0;background:var(--paper-2);border-bottom:var(--line);height:36px;overflow:hidden}
+.tab{flex:0 0 52px;height:30px;border:1.5px solid var(--ink);border-bottom:0;border-radius:8px 8px 0 0;background:#fff;display:flex;align-items:center;gap:4px;padding:0 6px;font-size:11px}
+.tab b{width:12px;height:12px;border-radius:3px;border:1.2px solid var(--ink);flex:none}
+.tab.cur{flex:0 0 150px;background:var(--paper);font-weight:600}
+.url{margin:10px 14px;height:32px;border:var(--line);border-radius:99px;display:flex;align-items:center;padding:0 14px;font-size:13px;color:var(--ink-soft)}
+.page{padding:6px 26px}
+.live{display:inline-block;background:var(--feel);color:#fff;border:1.5px solid var(--ink);border-radius:6px;padding:2px 8px;font-size:12px;font-weight:800;letter-spacing:.06em}
+.page h2{font-family:var(--heavy);font-weight:900;font-size:40px;letter-spacing:-.03em;line-height:.95;margin:12px 0 14px;max-width:620px}
+.bar{height:11px;border-radius:6px;background:rgba(20,18,16,.12);margin:9px 0}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:20px}
+.cards div{height:120px;border:var(--line);border-radius:12px}
+.cards div:nth-child(1){background:var(--hear)}.cards div:nth-child(2){background:var(--paper-2)}.cards div:nth-child(3){background:var(--see)}
+.cookie{position:absolute;left:16px;right:16px;bottom:14px;background:var(--ink);color:var(--paper);border-radius:12px;padding:12px 16px;font-size:13px;display:flex;justify-content:space-between;align-items:center}
+.cookie span{background:var(--pink);color:var(--ink);border-radius:99px;padding:4px 12px;font-weight:700}
+
+#wMail{left:150px;top:470px;width:600px;height:330px;transform:rotate(-.6deg);z-index:11}
+.mail .item{display:grid;grid-template-columns:14px 150px 1fr 50px;gap:10px;align-items:center;padding:9px 16px;border-bottom:1.5px solid rgba(20,18,16,.1);font-size:13px}
+.mail .item i{width:9px;height:9px;border-radius:50%;background:var(--see)}
+.mail .item.r i{background:transparent}
+.mail .item b{font-weight:700}
+.mail .item.r b{font-weight:500}
+.mail .item s{text-decoration:none;color:var(--ink-soft);font-size:12px;text-align:right}
+.mail .item em{font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.dock{position:absolute;z-index:9;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:10px;padding:9px 12px;background:rgba(251,246,234,.9);border:var(--line);border-radius:20px;box-shadow:var(--stk-sm);transition:transform 1s var(--inout)}
+.dock i{width:46px;height:46px;border-radius:12px;border:var(--line);display:block;position:relative}
+.dock i.dot::after{content:"";position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:50%;background:var(--feel);border:1.5px solid var(--ink)}
+
+/* notification banners */
+.stack{position:absolute;z-index:25;right:18px;top:44px;width:360px;height:0}
+.note{position:absolute;left:0;right:0;top:0;display:flex;gap:12px;align-items:flex-start;padding:11px 14px;border-radius:16px;background:#fff;border:var(--line);box-shadow:var(--stk-sm);
+  transform:translateY(calc(var(--i) * 74px)) translateX(var(--dx,0)) rotate(var(--r,0deg));
+  transition:transform .55s var(--spring),opacity .5s var(--out);font-size:13.5px;line-height:1.3}
+.note.enter{transform:translateX(420px);opacity:0}
+.note.jit{animation:jit .3s linear}
+@keyframes jit{0%,100%{translate:0 0}25%{translate:-3px 0}50%{translate:3px 0}75%{translate:-2px 0}}
+.note .ic{flex:none;width:36px;height:36px;border-radius:10px;border:1.5px solid var(--ink);display:grid;place-items:center;color:#fff}
+.note .ic svg{width:19px;height:19px}
+.note .tx{min-width:0;flex:1}
+.note .hd{display:flex;justify-content:space-between;font-size:12px;color:var(--ink-soft);margin-bottom:2px}
+.note .hd b{font-weight:800;font-stretch:85%;color:var(--ink);font-size:13.5px}
+.note .bd{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note.swallow{transition:transform .8s cubic-bezier(.55,0,.6,1),opacity .6s cubic-bezier(.55,0,.6,1) .15s,filter .6s;opacity:0;filter:blur(3px)}
+.note.fade{opacity:0;transition:opacity .4s}
+
+/* big button */
+.btnwrap{position:absolute;z-index:20;left:720px;top:470px;width:380px;height:380px;margin:-190px 0 0 -190px;
+  transform:translateY(-760px) rotate(-8deg);transition:transform .9s var(--spring),opacity .7s var(--out)}
+#stage.drop .btnwrap{transform:none}
+#stage.sitting .btnwrap{transform:scale(.4);opacity:0;pointer-events:none;transition:transform 1.1s var(--inout),opacity .8s var(--inout)}
+#stage.summary .btnwrap{transform:translateY(90px) scale(.62)}
+.big{position:absolute;inset:0;border-radius:50%;border:4px solid var(--ink);background:var(--pink);cursor:pointer;font:inherit;color:var(--ink);
+  box-shadow:12px 12px 0 -4px var(--paper),12px 12px 0 0 var(--ink);transition:transform .55s var(--spring),box-shadow .55s var(--spring);outline:none}
+.big.down{transform:translate(9px,9px) scale(.97);box-shadow:3px 3px 0 -4px var(--paper),3px 3px 0 0 var(--ink);transition:transform .12s,box-shadow .12s}
+.big .lbl{display:block;font-family:var(--heavy);font-weight:900;font-size:54px;letter-spacing:-.03em;line-height:.9;text-transform:uppercase}
+.big .sub{display:block;margin-top:12px;font-family:var(--serif);font-style:italic;font-size:22px;opacity:.85}
+#stage.quiet .big{border-color:var(--paper);box-shadow:12px 12px 0 -4px var(--ink),12px 12px 0 0 var(--paper)}
+.scrim{position:absolute;inset:0;z-index:15;background:rgba(20,18,16,.25);opacity:0;transition:opacity .6s var(--out);pointer-events:none}
+#stage.drop .scrim{opacity:1}
+#stage.quiet .scrim{opacity:0}
+
+/* quiet */
+.sit{position:absolute;inset:0;z-index:18;color:var(--paper);opacity:0;pointer-events:none;transition:opacity 1.2s var(--inout)}
+#stage.sitting .sit{opacity:1;pointer-events:auto;cursor:pointer}
+.timer{position:absolute;left:0;right:0;top:140px;text-align:center;font-family:var(--serif);font-style:italic;font-size:42px;font-variant-numeric:tabular-nums;opacity:.8}
+.breath{position:absolute;left:720px;top:470px;width:420px;height:420px;margin:-210px 0 0 -210px}
+.breath .orb{position:absolute;inset:0;border-radius:50%;background:var(--c,var(--see));transition:background-color 1.4s var(--inout);animation:breathe 8s var(--inout) infinite}
+.breath .core{position:absolute;inset:-6%;border-radius:50%;border:2px solid rgba(251,246,234,.2);animation:breathe 8s var(--inout) infinite}
+@keyframes breathe{0%,100%{transform:scale(.62)}50%{transform:scale(1)}}
+.word{position:absolute;left:0;right:0;top:470px;text-align:center;font-family:var(--heavy);font-weight:900;font-size:76px;letter-spacing:-.03em;text-transform:uppercase;color:var(--wc,var(--paper));transition:color 1.4s var(--inout)}
+.word span{position:absolute;left:0;right:0;top:0;transform:translateY(-50%);line-height:1;transition:opacity 1.1s var(--inout),filter 1.1s var(--inout),letter-spacing 1.4s var(--out)}
+.word span.out{opacity:0;filter:blur(4px);letter-spacing:.12em}
+.trail{position:absolute;left:0;right:0;top:730px;text-align:center;font-size:20px;font-weight:700;font-stretch:80%;letter-spacing:.02em;text-transform:uppercase}
+.trail i{font-style:normal;opacity:.3;transition:opacity .9s var(--inout)}
+.trail i.on{opacity:.95}
+.trail em{font-style:normal;opacity:.25;margin:0 10px}
+.back{position:absolute;left:0;right:0;top:780px;text-align:center;font-family:var(--serif);font-style:italic;font-size:19px;opacity:.5}
+
+.summ{position:absolute;z-index:19;left:0;right:0;top:150px;text-align:center;color:var(--paper);opacity:0;transform:translateY(16px);transition:opacity .9s var(--out),transform 1s var(--out);pointer-events:none}
+#stage.summary .summ{opacity:1;transform:none;transition-delay:.35s}
+.summ .k{font-family:var(--serif);font-style:italic;font-size:34px;opacity:.85}
+.summ .v{font-family:var(--heavy);font-weight:900;font-size:120px;letter-spacing:-.05em;line-height:.9;margin:6px 0 18px}
+.summ .v small{font-size:48px;letter-spacing:-.02em;margin-left:14px}
+.summ .n{display:inline-block;font-size:17px;font-weight:600;color:var(--ink);background:var(--lime);border:2px solid var(--paper);border-radius:14px;padding:8px 18px;transform:rotate(-2deg)}
+
+.touch{position:absolute;z-index:40;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;background:rgba(20,18,16,.35);box-shadow:0 0 0 3px rgba(20,18,16,.15);opacity:0;pointer-events:none}
+.touch.go{animation:touch .7s var(--out) forwards}
+@keyframes touch{0%{opacity:0;transform:scale(1.6)}35%{opacity:.9;transform:scale(.8)}60%{opacity:.8;transform:scale(.8)}100%{opacity:0;transform:scale(1.15)}}
+
+/* demo chrome */
+.ctrl{position:absolute;z-index:35;right:22px;bottom:22px;display:flex;align-items:center;gap:18px;font-size:13px;color:var(--paper);
+  background:rgba(20,18,16,.82);border-radius:99px;padding:8px 10px 8px 18px}
+.steps span{opacity:.5;margin-right:10px;transition:opacity .5s}
+.steps span.on{opacity:1;text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:1.5px}
+.pill{font:inherit;font-size:13px;font-weight:700;font-stretch:80%;color:var(--ink);background:var(--pink);border:2px solid var(--ink);border-radius:99px;padding:4px 12px;cursor:pointer;text-decoration:none;display:inline-flex;gap:6px;align-items:center}
+.pill em{font-family:var(--serif);font-weight:400;font-size:1.15em}
+.pill.alt{background:var(--paper)}
+.pill svg{width:12px;height:12px}
+.kbd{opacity:.55;font-size:12px}
+body.instant *{transition:none!important}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="wall"><div class="s"><span>SEE SEE SEE</span></div><div class="h"><span>HEAR HEAR</span></div><div class="f"><span>FEEL FEEL FEEL</span></div></div>
+
+  <div class="win" id="wChat">
+    <div class="tb"><i></i><i></i><i></i><span class="t">Chats</span></div>
+    <div class="chat">
+      <div class="side">
+        <div class="row on">Project launch <span class="badge" id="b1">34</span></div>
+        <div class="row">Family <span class="badge" id="b2">12</span></div>
+        <div class="row">Neighbours <span class="badge" id="b3">7</span></div>
+        <div class="row">Old friends <span class="badge" id="b4">3</span></div>
+        <div class="row">Gym crew <span class="badge">19</span></div>
+        <div class="row">Notes to self</div>
+      </div>
+      <div class="main">
+        <div class="msg">who has the latest deck??</div>
+        <div class="msg">also can someone check the numbers</div>
+        <div class="msg me">on it, 5 min</div>
+        <div class="msg">any update?</div>
+        <div class="msg">hello?</div>
+        <div class="typing">3 people are typing…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="win" id="wBrowser">
+    <div class="tb"><i></i><i></i><i></i></div>
+    <div class="tabs">
+      <div class="tab cur"><b></b>Live: markets…</div>
+      <div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div>
+      <div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div>
+      <div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div><div class="tab"><b></b>…</div>
+    </div>
+    <div class="url">news-site.example/live/everything-right-now</div>
+    <div class="page">
+      <span class="live">LIVE</span>
+      <h2>Everything is happening and you need to know now</h2>
+      <div class="bar" style="width:92%"></div><div class="bar" style="width:84%"></div><div class="bar" style="width:66%"></div>
+      <div class="cards"><div></div><div></div><div></div></div>
+    </div>
+    <div class="cookie">We value your privacy. 312 partners would like to know.<span>accept all</span></div>
+  </div>
+
+  <div class="win" id="wMail">
+    <div class="tb"><i></i><i></i><i></i><span class="t">Inbox — <span id="mailN">1,284</span> unread</span></div>
+    <div class="mail">
+      <div class="item"><i></i><b>Finance team</b><em>Re: Re: Q4 numbers — final_v7 (2)</em><s>14:31</s></div>
+      <div class="item"><i></i><b>Store</b><em>Last chance: 40% off ends tonight</em><s>14:28</s></div>
+      <div class="item"><i></i><b>Calendar</b><em>Updated invitation: sync about the sync</em><s>14:20</s></div>
+      <div class="item"><i></i><b>Newsletter</b><em>12 things you missed this week</em><s>14:02</s></div>
+      <div class="item r"><i></i><b>Landlord</b><em>Water off on Thursday 9–12</em><s>13:47</s></div>
+      <div class="item r"><i></i><b>Bank</b><em>Your statement is ready</em><s>13:10</s></div>
+      <div class="item r"><i></i><b>Delivery</b><em>Your parcel is out for delivery</em><s>12:55</s></div>
+    </div>
+  </div>
+
+  <div class="dock"><i style="background:var(--see)" class="dot"></i><i style="background:var(--hear)"></i><i style="background:var(--feel)" class="dot"></i><i style="background:var(--lime)"></i><i style="background:var(--pink)" class="dot"></i><i style="background:var(--paper-2)"></i></div>
+
+  <div class="dim"></div>
+  <div class="ripple" id="ripple"></div>
+  <div class="scrim"></div>
+  <div class="stack" id="stack"></div>
+
+  <div class="btnwrap" id="btnwrap">
+    <button class="big" id="big" aria-label="go quiet"><span class="lbl" id="lbl">go quiet</span><span class="sub" id="sub">the rest switches off</span></button>
+  </div>
+
+  <div class="sit" id="sit">
+    <div class="timer" id="timer">00:00</div>
+    <div class="breath"><div class="orb"></div><div class="core"></div></div>
+    <div class="word" id="word"><span>see</span><span class="out">hear</span><span class="out">feel</span></div>
+    <div class="trail" id="trail"><i class="on">see</i><em>·</em><i>hear</i><em>·</em><i>feel</i></div>
+    <div class="back">click to come back</div>
+  </div>
+
+  <div class="summ" id="summ">
+    <div class="k">you were offline</div>
+    <div class="v" id="mins">25<small>MIN</small></div>
+    <div class="n" id="waited">41 notifications waited. none of them needed you more.</div>
+  </div>
+
+  <div class="menubar" id="menubar">
+    <div class="mb-l"><span class="logo"></span><b>Go Quiet</b><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></div>
+    <div class="mb-r">
+      <span class="gq" id="gq" title="go quiet"></span>
+      <span class="wifi" id="wifi"><svg viewBox="0 0 22 16" fill="currentColor"><path d="M11 0C6.6 0 2.7 1.7 0 4.5l1.9 1.9C4.2 4 7.4 2.6 11 2.6s6.8 1.4 9.1 3.8L22 4.5C19.3 1.7 15.4 0 11 0z"/><path d="M11 5.2c-2.9 0-5.5 1.2-7.4 3.1l1.9 1.9C6.9 8.8 8.9 7.8 11 7.8s4.1 1 5.5 2.4l1.9-1.9C16.5 6.4 13.9 5.2 11 5.2z"/><path d="M11 10.4c-1.4 0-2.7.6-3.6 1.5L11 15.5l3.6-3.6c-.9-.9-2.2-1.5-3.6-1.5z"/></svg><span class="offl">offline</span></span>
+      <span class="batt"><i></i></span>
+      <span>Tue 14:32</span>
+    </div>
+  </div>
+
+  <div class="touch" id="touch"></div>
+
+  <div class="ctrl">
+    <span class="steps" id="steps"><span class="on">noise</span><span>go quiet</span><span>see · hear · feel</span><span>back</span></span>
+    <button class="pill" id="replay"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2.5v3h3"/></svg>play <em>again</em></button>
+    <a class="pill alt" href="./">phone</a>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), stack = $('stack'), big = $('big'), ripple = $('ripple'), touch = $('touch'),
+        gq = $('gq'), wifi = $('wifi'), lbl = $('lbl'), sub = $('sub'), timerEl = $('timer'),
+        words = [...$('word').children], trail = [...$('trail').querySelectorAll('i')], steps = [...$('steps').children];
+
+  // fit 1440x900 stage to any viewport
+  let scale = 1;
+  const fit = () => { scale = Math.min(innerWidth / 1440, innerHeight / 900); stage.style.transform = `translate(-50%,-50%) scale(${scale})`; };
+  addEventListener('resize', fit); fit();
+
+  const ICON = {
+    chat:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3C6.5 3 2 6.6 2 11c0 2.3 1.2 4.4 3.2 5.9L4.5 21l4.2-2.3c1 .3 2.1.4 3.3.4 5.5 0 10-3.6 10-8S17.5 3 12 3z"/></svg>',
+    mail:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 6.5 12 13l8.5-6.5"/></svg>',
+    news:'<svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="5" width="16" height="3" rx="1"/><rect x="4" y="10.5" width="9" height="2.2" rx="1"/><rect x="4" y="15" width="12" height="2.2" rx="1"/></svg>',
+    hash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M9 4 7 20M17 4l-2 16M4 9h16M3.5 15h16"/></svg>',
+    cal:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+    bell:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 18a2 2 0 0 0 4 0z"/></svg>',
+    up:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  };
+  const NOTES = [
+    ['chat','#5aa469','Messages','Anna: are you coming tonight??'],
+    ['hash','#8a6bbf','Team chat','#general · 14 new messages'],
+    ['mail','#5b84c4','Mail','Re: Re: Q4 numbers — final_v7 (2)'],
+    ['news','#c9564a','News','Markets slide as rates stay high'],
+    ['cal','#d4853a','Calendar','Sync about the sync in 5 min'],
+    ['up','#3f8f8a','Software update','Restart now to install 14 updates'],
+    ['chat','#5aa469','Messages','Mom: call me when you can'],
+    ['hash','#8a6bbf','Team chat','3 threads need your reply'],
+    ['bell','#7d8a96','Reminder','Practice now — don’t break your streak'],
+    ['news','#c9564a','News','Live: 6 things you missed this morning'],
+    ['mail','#5b84c4','Mail','Last chance: 40% off ends tonight'],
+    ['chat','#5aa469','Group','Dinner plan (23 unread)'],
+  ];
+
+  let timers = [], raf = 0, state = 'idle', freeze = false, quietStart = 0, wordTimer = 0, spawned = 0;
+  const QUIET_MS = 15000, SIT_SECONDS = 25 * 60;
+  const at = (ms, fn) => timers.push(setTimeout(fn, ms));
+  const clearAll = () => { timers.forEach(clearTimeout); timers = []; cancelAnimationFrame(raf); clearInterval(wordTimer); };
+  const setStep = n => steps.forEach((s, i) => s.classList.toggle('on', i === n));
+  const reflow = el => void el.offsetWidth;
+  const badges = { b1: 34, b2: 12, b3: 7, b4: 3 }; let mailN = 1284;
+
+  function bumpBadge() {
+    const k = ['b1','b2','b1','b3','b1','b4'][spawned % 6];
+    badges[k]++; const el = $(k); el.textContent = badges[k];
+    el.classList.remove('bump'); reflow(el); el.classList.add('bump');
+    mailN += 1 + (spawned % 3); $('mailN').textContent = mailN.toLocaleString('en-US');
+  }
+
+  function layoutStack() {
+    const notes = [...stack.querySelectorAll('.note:not(.swallow):not(.fade)')];
+    notes.forEach((n, i) => { n.style.setProperty('--i', i); if (i > 4) { n.classList.add('fade'); setTimeout(() => n.remove(), 450); } });
+  }
+  function spawn(i) {
+    const [ic, col, app, body] = NOTES[i % NOTES.length];
+    const n = document.createElement('div');
+    n.className = 'note enter';
+    n.innerHTML = `<div class="ic" style="background:${col}">${ICON[ic]}</div><div class="tx"><div class="hd"><b>${app}</b><span>now</span></div><div class="bd">${body}</div></div>`;
+    n.style.setProperty('--r', ((Math.random() - .5) * 2.4).toFixed(2) + 'deg');
+    n.style.setProperty('--dx', ((Math.random() - .5) * 10).toFixed(1) + 'px');
+    n.style.setProperty('--i', 0);
+    stack.prepend(n); reflow(n); n.classList.remove('enter'); layoutStack();
+    stack.querySelectorAll('.note').forEach((m, k) => { if (k < 3) { m.classList.remove('jit'); reflow(m); m.classList.add('jit'); } });
+    spawned++; bumpBadge();
+  }
+
+  function tap(x, y) { touch.style.left = x + 'px'; touch.style.top = y + 'px'; touch.classList.remove('go'); reflow(touch); touch.classList.add('go'); }
+
+  function resetVisual() {
+    clearAll(); stack.innerHTML = ''; spawned = 0;
+    stage.className = ''; wifi.classList.remove('off');
+    big.classList.remove('down'); lbl.textContent = 'go quiet'; sub.textContent = 'the rest switches off';
+    ripple.classList.remove('go'); ripple.style.transform = 'scale(0)'; timerEl.textContent = '00:00';
+  }
+
+  function startNoise(auto = true) {
+    resetVisual(); state = 'noise'; setStep(0);
+    [300, 800, 1250, 1650, 2000, 2300, 2580, 2840, 3080, 3300, 3500, 3700].forEach((ms, i) => at(ms, () => spawn(i)));
+    if (auto) {
+      at(4300, () => gq.classList.add('pulse'));
+      at(5000, () => { const r = gq.getBoundingClientRect(), s = stage.getBoundingClientRect(); tap((r.left + r.width/2 - s.left)/scale, (r.top + r.height/2 - s.top)/scale); });
+      at(5150, openButton);
+    }
+  }
+
+  function openButton() {
+    if (state !== 'noise') return;
+    clearAll(); state = 'ready'; setStep(1);
+    gq.classList.remove('pulse'); gq.classList.add('down'); setTimeout(() => gq.classList.remove('down'), 160);
+    stage.classList.add('drop');
+    if (!freeze) at(1900, () => { tap(720, 490); at(220, press); });
+  }
+
+  function press() {
+    if (state !== 'ready') return;
+    clearAll(); state = 'pressing';
+    big.classList.add('down'); at(150, () => big.classList.remove('down'));
+    const br = big.getBoundingClientRect(), bx = br.left + br.width/2, by = br.top + br.height/2;
+    const notes = [...stack.querySelectorAll('.note')];
+    notes.forEach((n, k) => {
+      const r = n.getBoundingClientRect();
+      const dx = (bx - (r.left + r.width/2)) / scale, dy = (by - (r.top + r.height/2)) / scale;
+      const cur = getComputedStyle(n).transform;
+      setTimeout(() => { n.style.transform = `translate(${dx}px,${dy}px) ${cur === 'none' ? '' : cur} scale(.1)`; n.classList.add('swallow'); }, 60 + (notes.length - 1 - k) * 60);
+    });
+    at(200, () => stage.classList.add('away'));
+    at(350, () => wifi.classList.add('off'));
+    at(450, () => { stage.classList.add('night'); ripple.classList.add('go'); ripple.style.transform = 'scale(36)'; });
+    at(1700, () => { stage.classList.add('quiet'); ripple.classList.remove('go'); ripple.style.transform = 'scale(0)'; stack.innerHTML = ''; stage.classList.add('sitting'); });
+    at(2100, () => startQuiet());
+  }
+
+  const BANDS = [['var(--see)','var(--paper)'],['var(--hear)','var(--ink)'],['var(--feel)','var(--paper)']];
+  function setWord(i) {
+    const [c, wc] = BANDS[i % 3];
+    stage.style.setProperty('--c', c); stage.style.setProperty('--wc', wc);
+    words.forEach((w, k) => w.classList.toggle('out', k !== i % 3));
+    trail.forEach((w, k) => w.classList.toggle('on', k === i % 3));
+  }
+  function startQuiet(offsetMs = 0) {
+    state = 'quiet'; setStep(2);
+    quietStart = performance.now() - offsetMs;
+    let wi = Math.floor(offsetMs / 3000); setWord(wi);
+    wordTimer = setInterval(() => setWord(++wi), 3000);
+    const tick = () => {
+      const p = Math.min(1, (performance.now() - quietStart) / QUIET_MS), s = Math.floor(p * SIT_SECONDS);
+      timerEl.textContent = String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    tick();
+    if (!freeze) at(QUIET_MS - offsetMs, endSit);
+  }
+
+  function endSit() {
+    if (state !== 'quiet') return;
+    const p = Math.min(1, (performance.now() - quietStart) / QUIET_MS);
+    clearAll(); state = 'end'; setStep(3);
+    const mins = Math.max(1, Math.round(p * SIT_SECONDS / 60));
+    $('mins').innerHTML = `${mins}<small>MIN</small>`;
+    $('waited').textContent = `${p >= 1 ? 41 : Math.max(spawned, Math.round(41 * p))} notifications waited. none of them needed you more.`;
+    lbl.textContent = 'again'; sub.textContent = 'or step back in';
+    stage.classList.remove('sitting'); stage.classList.add('summary');
+    if (freeze) return;
+    at(3200, () => wifi.classList.remove('off'));
+    at(4200, backToNoise);
+  }
+
+  function backToNoise() {
+    clearAll(); state = 'returning';
+    stage.classList.remove('summary', 'drop', 'quiet', 'night');
+    wifi.classList.remove('off');
+    at(250, () => stage.classList.remove('away'));
+    at(1500, () => startNoise(true));
+  }
+
+  function act() {
+    if (state === 'noise') openButton();
+    else if (state === 'ready') press();
+    else if (state === 'quiet') endSit();
+    else if (state === 'end') { freeze = false; backToNoise(); }
+  }
+  big.addEventListener('click', e => { e.stopPropagation(); act(); });
+  gq.addEventListener('click', e => { e.stopPropagation(); if (state === 'noise') openButton(); });
+  $('sit').addEventListener('click', () => state === 'quiet' && act());
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); act(); }
+    else if (e.key === 'r' || e.key === 'R') replay();
+  });
+  function replay() { freeze = false; history.replaceState(null, '', location.pathname); startNoise(true); }
+  $('replay').addEventListener('click', e => { e.currentTarget.blur(); replay(); });
+
+  const h = location.hash.slice(1);
+  const instant = () => { document.body.classList.add('instant'); setTimeout(() => document.body.classList.remove('instant'), 2500); };
+  if (h === 'noise') { freeze = true; startNoise(false); }
+  else if (h === 'quiet') {
+    freeze = true; instant(); resetVisual(); spawned = 41;
+    stage.classList.add('drop', 'away', 'night', 'quiet', 'sitting'); wifi.classList.add('off'); startQuiet(5200);
+  }
+  else if (h === 'end') {
+    freeze = true; instant(); resetVisual(); spawned = 41;
+    stage.classList.add('drop', 'away', 'night', 'quiet'); wifi.classList.add('off');
+    state = 'quiet'; quietStart = performance.now() - QUIET_MS; endSit();
+  }
+  else startNoise(true);
+})();
+</script>
+</body>
+</html>

@@ -74,6 +74,7 @@ body.dark .caption b{color:var(--paper)}
   display:inline-flex;gap:6px;align-items:center;transition:transform .15s,box-shadow .15s;
 }
 .replay:hover{transform:rotate(-3deg) translate(1px,1px)}
+.replay.alt{background:var(--paper);text-decoration:none;margin-left:6px;transform:rotate(2deg)}
 .replay em{font-family:var(--serif);font-weight:400;font-size:1.15em}
 .replay svg{width:12px;height:12px}
 .hint{position:fixed;right:40px;bottom:32px;font-size:12px;color:var(--stage-ink);transition:color 1.8s var(--inout)}
@@ -416,6 +417,7 @@ body.instant *,body.instant *::before{transition:none!important}
   <span>see · hear · feel</span>
   <span>back</span>
   <button class="replay" id="replay" aria-label="replay"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2.5v3h3"/></svg>play <em>again</em></button>
+  <a class="replay alt" href="desktop.html">desktop</a>
 </div>
 <div class="hint"><kbd>space</kbd> press · <kbd>R</kbd> replay</div>
 

@@ -42,12 +42,36 @@ final class Model: ObservableObject {
         }
         debugSeconds = arg("--debug-seconds") ?? arg("--debug-start")
         pendingDebugStart = arg("--debug-start")
+        if let i = CommandLine.arguments.firstIndex(of: "--preview"), i + 1 < CommandLine.arguments.count {
+            preview(CommandLine.arguments[i + 1])
+            return
+        }
         if let data = try? Data(contentsOf: Self.historyURL),
            let saved = try? JSONDecoder().decode([HistoryEntry].self, from: data) { history = saved }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
         Task { await refresh() }
+    }
+
+    /// Debug only: `--preview idle|choosing|quiet|escape|back` shows one screen with made-up data.
+    /// Nothing is read, saved or sent to the helper. Used for screenshots without a real session.
+    private func preview(_ name: String) {
+        let t = Date().timeIntervalSince1970
+        for (i, minutes) in [(3, 50.0), (2, 25.0), (1, 90.0), (0, 25.0)] {
+            var e = HistoryEntry(id: "preview-\(i)", startedAt: t - Double(i) * 86400 - 7200, plannedEnd: t - Double(i) * 86400 - 7200 + minutes * 60)
+            e.endedAt = e.plannedEnd; e.seen = true
+            history.append(e)
+        }
+        status = HelperStatus(now: t)
+        switch name {
+        case "choosing": screen = .choosing
+        case "quiet", "escape":
+            status = HelperStatus(now: t, session: SessionState(id: "preview", startedAt: t - 372, endsAt: t + 1128), enforced: true)
+            screen = .quiet; escapeOpen = name == "escape"
+        case "back": backEntry = history.last; screen = .back
+        default: screen = .idle
+        }
     }
 
     var helperReady: Bool { status?.helperVersion == GQ.helperVersion }

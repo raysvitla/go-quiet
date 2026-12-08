@@ -110,3 +110,7 @@ Layout:
 - `Resources`: Info.plist, icon, fonts (Bricolage Grotesque and Instrument Serif, both under the SIL Open Font License), install and uninstall scripts.
 
 Tests and the debug flags for short sessions are described in [docs/rules/TESTING.md](docs/rules/TESTING.md).
+
+## Screenshots
+
+In [docs/screenshots](docs/screenshots): `idle`, `setup`, `choosing`, `quiet`, `escape`, `back`. All but `setup` are taken from the real app window with `--preview <screen>`, which shows a screen with made-up data and no real session.

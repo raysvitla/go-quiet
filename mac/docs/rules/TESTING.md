@@ -26,6 +26,7 @@ Debug flags (launch arguments of the app):
 
 - `--debug-seconds N` adds an "N s · debug" choice next to the real durations.
 - `--debug-start N` also starts an N second session as soon as the app is up.
+- `--preview idle|choosing|quiet|escape|back` shows one screen with made-up data, for screenshots. No helper call, nothing saved.
 
 Keep N at 60 to 120. If anything goes wrong: `sudo /Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper --panic`.
 

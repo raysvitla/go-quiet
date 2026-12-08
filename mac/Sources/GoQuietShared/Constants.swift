@@ -2,7 +2,7 @@ import Foundation
 
 public enum GQ {
     /// Bump when the helper's behaviour or XPC protocol changes; the app asks to reinstall on mismatch.
-    public static let helperVersion = 2
+    public static let helperVersion = 3
 
     public static let helperLabel = "com.raysvitla.goquiet.helper"
     public static let helperPath = "/Library/PrivilegedHelperTools/com.raysvitla.goquiet.helper"
@@ -12,8 +12,25 @@ public enum GQ {
     public static let stateDir = "/Library/Application Support/GoQuiet"
     public static let statePath = stateDir + "/session.json"
 
-    /// Written by root at install: the code signing requirement a client must meet.
-    public static let clientConfigPath = stateDir + "/client.json"
+    // Who is trusted. Fixed here at build time, never taken from whoever asks.
+    // Building under another Apple Developer team means changing `teamID`.
+    public static let teamID = "832S87KLQ8"
+    public static let appBundleID = "com.raysvitla.goquiet"
+    /// Apple's standard Developer ID requirement, pinned to one identifier and one team.
+    private static func developerID(_ identifier: String) -> String {
+        "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(teamID)\""
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+    }
+    /// What a process must be to talk to the helper.
+    public static let clientRequirement = developerID(appBundleID)
+    /// What a binary must be to get installed as the helper.
+    public static let helperRequirement = developerID(helperLabel)
+
+    /// While this root-owned file is fresh, an install or uninstall is in progress and no session may start.
+    public static let maintenancePath = stateDir + "/maintenance"
+    public static let maintenanceMaxAge: TimeInterval = 120
+    /// Exists from just before the rules are loaded until earlier connections are confirmed dropped.
+    public static let statesPendingPath = stateDir + "/states-pending"
     public static let logPath = "/Library/Logs/GoQuietHelper.log"
 
     /// A child of the `com.apple/*` wildcard anchor that ships in /etc/pf.conf,

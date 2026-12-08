@@ -38,13 +38,16 @@ public struct HelperStatus: Codable, Equatable, Sendable {
     public var unverified: String?
     /// No session, yet the block rules could not be confirmed gone. The helper keeps retrying.
     public var cleanupPending: Bool = false
+    /// The rules are gone and the network is back, but pf is still held enabled by Go Quiet's reference. Retried.
+    public var referencePending: Bool = false
     /// Why the last call was refused, or why the block could not be applied or removed.
     public var error: String?
 
     public init(now: Double, session: SessionState? = nil, enforced: Bool = false, unverified: String? = nil,
-                cleanupPending: Bool = false, error: String? = nil) {
+                cleanupPending: Bool = false, referencePending: Bool = false, error: String? = nil) {
         self.now = now; self.session = session; self.enforced = enforced
-        self.unverified = unverified; self.cleanupPending = cleanupPending; self.error = error
+        self.unverified = unverified; self.cleanupPending = cleanupPending
+        self.referencePending = referencePending; self.error = error
     }
     public var active: Bool { session != nil }
 
@@ -58,6 +61,7 @@ public struct HelperStatus: Codable, Equatable, Sendable {
         enforced = (try? c.decodeIfPresent(Bool.self, forKey: .enforced)) ?? false
         unverified = try? c.decodeIfPresent(String.self, forKey: .unverified)
         cleanupPending = (try? c.decodeIfPresent(Bool.self, forKey: .cleanupPending)) ?? false
+        referencePending = (try? c.decodeIfPresent(Bool.self, forKey: .referencePending)) ?? false
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
 }
@@ -84,6 +88,9 @@ public protocol Firewall {
     func apply() throws
     /// Remove the block rules. Returns true only when their absence was confirmed.
     func clear() -> Bool
+    /// Give back our "keep pf on" reference. Returns true only when pf no longer holds it.
+    /// Separate from `clear`: the network is back as soon as the rules are gone.
+    func releaseReference() -> Bool
     func enforcement() -> Enforcement
 }
 
@@ -124,6 +131,8 @@ public final class SessionEngine {
     /// True only after the firewall confirmed the rules are gone, and nothing has
     /// been applied since. While false and no session runs, every tick tries again.
     private var knownClear = false
+    /// Same, for our pf enable reference.
+    private var referenceReleased = false
     private var lastApplyError: String?
 
     public init(firewall: Firewall, store: StateStore, now: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
@@ -147,7 +156,7 @@ public final class SessionEngine {
             }
             var state = firewall.enforcement()
             if state != .enforced {
-                knownClear = false
+                knownClear = false; referenceReleased = false
                 do { try firewall.apply(); lastApplyError = nil; state = firewall.enforcement() }
                 catch { lastApplyError = "\(error)" }
             }
@@ -158,8 +167,12 @@ public final class SessionEngine {
             }
         }
         if !knownClear { knownClear = firewall.clear() }
-        return knownClear ? HelperStatus(now: t)
-            : HelperStatus(now: t, cleanupPending: true, error: "the block could not be removed yet; retrying every 2 seconds")
+        guard knownClear else {
+            return HelperStatus(now: t, cleanupPending: true, error: "the block could not be removed yet; retrying every 2 seconds")
+        }
+        if !referenceReleased { referenceReleased = firewall.releaseReference() }
+        return referenceReleased ? HelperStatus(now: t)
+            : HelperStatus(now: t, referencePending: true, error: "the network is back, but pf could not be handed back yet; retrying every 2 seconds")
     }
 
     /// `seconds` must already be validated by the caller (see `HelperService`).
@@ -225,7 +238,16 @@ public struct Caller: Equatable, Sendable {
 /// reaches the engine. The daemon has already verified the client's code signature.
 public final class HelperService {
     private let engine: SessionEngine
-    public init(engine: SessionEngine) { self.engine = engine }
+    /// True while an install or uninstall of the helper is under way.
+    private let maintenance: () -> Bool
+    public init(engine: SessionEngine, maintenance: @escaping () -> Bool = HelperService.maintenanceFilePresent) {
+        self.engine = engine; self.maintenance = maintenance
+    }
+
+    public static func maintenanceFilePresent() -> Bool {
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: GQ.maintenancePath))?[.modificationDate] as? Date else { return false }
+        return abs(date.timeIntervalSinceNow) < GQ.maintenanceMaxAge     // a stale marker from a crashed install must not block forever
+    }
 
     public static func validDuration(_ seconds: Double) -> Bool {
         seconds.isFinite && seconds >= GQ.minSessionSeconds && seconds <= GQ.maxSessionSeconds
@@ -255,6 +277,7 @@ public final class HelperService {
     public func start(seconds: Double, caller: Caller) -> HelperStatus {
         if let reason = refusal(caller) { return refused(reason) }
         guard Self.validDuration(seconds) else { return refused("duration out of range") }
+        guard !maintenance() else { return refused("the helper is being installed or removed; try again in a moment") }
         return engine.start(seconds: seconds, ownerUID: caller.uid)
     }
 

@@ -1,12 +1,15 @@
 #!/bin/bash
-# One command: builds "mac/build/Go Quiet.app" (Apple silicon).
-#   ./scripts/build.sh                 Release, ad-hoc signed
-#   ./scripts/build.sh debug           Debug build: the only one that accepts --debug-seconds / --debug-start
-#   SIGN_ID="Apple Development: …" ./scripts/build.sh     signed with your free Apple ID certificate
+# One command: builds "mac/build/Go Quiet.app" (Apple silicon), signed with the Developer ID
+# the helper is pinned to (team and bundle IDs are constants in Sources/GoQuietShared/Constants.swift).
+#   ./scripts/build.sh           Release
+#   ./scripts/build.sh debug     Debug build: the only one that accepts --debug-seconds / --debug-start
+#   SIGN_ID="Developer ID Application: …" ./scripts/build.sh     another certificate of the same team
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
-SIGN_ID="${SIGN_ID:--}"
+TEAM="$(sed -n 's/.*static let teamID = "\(.*\)"/\1/p' Sources/GoQuietShared/Constants.swift)"
+SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | sed -n "s/.*\"\(Developer ID Application: .*($TEAM)\)\"/\1/p" | head -1)}"
+[ -n "$SIGN_ID" ] || { echo "No 'Developer ID Application' certificate for team $TEAM in the keychain. See README, 'Building under another team'." >&2; exit 1; }
 APP="build/Go Quiet.app"
 
 swift build -c "$CONFIG" --arch arm64
@@ -19,11 +22,14 @@ cp "$BIN/GoQuiet" "$BIN/GoQuietHelper" "$APP/Contents/MacOS/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
 
-# Sign the helper first, then pin its hash in Info.plist. The app's signature seals
-# Info.plist, and the installer refuses any helper that does not match the pin.
-codesign --force --sign "$SIGN_ID" --identifier com.raysvitla.goquiet.helper "$APP/Contents/MacOS/GoQuietHelper"
-HASH="$(shasum -a 256 "$APP/Contents/MacOS/GoQuietHelper" | cut -d' ' -f1)"
-/usr/libexec/PlistBuddy -c "Add :GQHelperSHA256 string $HASH" "$APP/Contents/Info.plist"
-codesign --force --sign "$SIGN_ID" "$APP"
+# Hardened runtime with no entitlements: library validation stays on, so nothing
+# unsigned or foreign can be loaded into the one app the helper listens to.
+sign() { codesign --force --timestamp --options runtime --sign "$SIGN_ID" "$@"; }
+sign --identifier com.raysvitla.goquiet.helper "$APP/Contents/MacOS/GoQuietHelper"
+sign "$APP"
 codesign --verify --strict "$APP"
-echo "Built $PWD/$APP ($CONFIG, helper sha256 $HASH)"
+
+# The same checks root and the helper will make, run here so a wrong certificate fails the build, not the install.
+"$BIN/GoQuietHelper" --print-requirement client | xargs -0 -I{} codesign --verify --strict -R='{}' "$APP"
+"$BIN/GoQuietHelper" --print-requirement helper | xargs -0 -I{} codesign --verify --strict -R='{}' "$APP/Contents/MacOS/GoQuietHelper"
+echo "Built $PWD/$APP ($CONFIG, signed by $SIGN_ID)"

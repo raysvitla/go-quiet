@@ -9,7 +9,7 @@ struct DurationChoice: Identifiable {
 
 @MainActor
 final class Model: ObservableObject {
-    enum Screen: Equatable { case idle, choosing, setup, quiet, back }
+    enum Screen: Equatable { case idle, choosing, setup, quiet, back, recovery }
 
     @Published var screen: Screen = .idle
     /// nil: the helper did not answer (not installed, or not running).
@@ -60,7 +60,7 @@ final class Model: ObservableObject {
         Task { await refresh() }
     }
 
-    /// Debug only: `--preview idle|choosing|quiet|escape|back` shows one screen with made-up data.
+    /// Debug only: `--preview idle|choosing|quiet|escape|back|recovery|unverified` shows one screen with made-up data.
     /// Nothing is read, saved or sent to the helper. Used for screenshots without a real session.
     private func preview(_ name: String) {
         let t = Date().timeIntervalSince1970
@@ -76,6 +76,13 @@ final class Model: ObservableObject {
             status = HelperStatus(now: t, session: SessionState(id: "preview", startedAt: t - 372, endsAt: t + 1128), enforced: true)
             screen = .quiet; escapeOpen = name == "escape"
         case "back": backEntry = history.last; screen = .back
+        case "recovery":
+            status = HelperStatus(now: t, cleanupPending: true, error: "the block could not be removed yet; retrying every 2 seconds")
+            screen = .recovery
+        case "unverified":
+            status = HelperStatus(now: t, session: SessionState(id: "preview", startedAt: t - 372, endsAt: t + 1128),
+                                  unverified: "the main pf ruleset evaluates another anchor first (anchor \"vpn\" all)")
+            screen = .quiet
         default: screen = .idle
         }
     }
@@ -117,12 +124,16 @@ final class Model: ObservableObject {
         if merged != history { history = merged; save() }
         if new.session != nil {
             if screen != .quiet { go(.quiet) }
+        } else if new.cleanupPending {
+            // The session is over but pf still holds the block. Nothing else matters until that is fixed.
+            if escapeOpen { escapeOpen = false }
+            if screen != .recovery { go(.recovery) }
         } else {
             if escapeOpen { escapeOpen = false }
             if let entry = history.last(where: { $0.endedAt != nil && !$0.seen }) {
                 if backEntry != entry { backEntry = entry }
                 if screen != .back { go(.back) }
-            } else if screen == .quiet || screen == .back {
+            } else if screen == .quiet || screen == .back || screen == .recovery {
                 go(.idle)
             }
         }

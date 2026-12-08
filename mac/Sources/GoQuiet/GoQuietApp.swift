@@ -45,7 +45,7 @@ struct MenuBarLabel: View {
     var body: some View {
         if let s = model.session {
             Image(nsImage: Self.icon(filled: true))
-            Text(Format.menuBar(s.endsAt - model.now.timeIntervalSince1970))
+            Text((model.status?.enforced == true ? "" : "? ") + Format.menuBar(s.endsAt - model.now.timeIntervalSince1970))
         } else {
             Image(nsImage: Self.icon(filled: false))
         }
@@ -75,7 +75,10 @@ struct MenuContent: View {
 
     var body: some View {
         if let s = model.session {
-            Text("Offline until \(Format.time(s.endsAt))")
+            Text(model.status?.enforced == true ? "Offline until \(Format.time(s.endsAt))"
+                 : "Session until \(Format.time(s.endsAt)), block not verified")
+        } else if model.status?.cleanupPending == true {
+            Text("Still offline: the block is stuck")
         } else if model.helperReady {
             ForEach(model.durations) { d in
                 Button("Go quiet: \(d.label)") { model.choose(d); show() }

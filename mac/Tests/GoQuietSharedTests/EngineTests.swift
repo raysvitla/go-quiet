@@ -4,8 +4,10 @@ import XCTest
 final class FakeFirewall: Firewall {
     var on = false, applies = 0, clears = 0, failApply = false, failClear = false
     var verdict: Enforcement?
-    func apply() throws { if failApply { throw NSError(domain: "pf", code: 1) }; on = true; applies += 1 }
+    func apply() throws { if failApply { throw NSError(domain: "pf", code: 1) }; on = true; held = true; applies += 1 }
+    var held = false, releases = 0, failRelease = false
     func clear() -> Bool { clears += 1; if failClear { return false }; on = false; return true }
+    func releaseReference() -> Bool { releases += 1; if failRelease { return false }; held = false; return true }
     func enforcement() -> Enforcement { on ? (verdict ?? .enforced) : .off }
 }
 
@@ -122,6 +124,36 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(fw.clears, n, "verified clear: stop calling pfctl")
     }
 
+    func testReferenceReleaseIsRetriedOnItsOwn() {
+        _ = engine.start(seconds: 60, ownerUID: 501)
+        fw.failRelease = true
+        clock += 61
+        var s = engine.reconcile()
+        XCTAssertFalse(s.active); XCTAssertFalse(fw.on, "the rules go regardless")
+        XCTAssertFalse(s.cleanupPending, "the network is back, so this is not the stuck-block state")
+        XCTAssertTrue(s.referencePending); XCTAssertNotNil(s.error); XCTAssertTrue(fw.held)
+        let clears = fw.clears, releases = fw.releases
+        s = engine.reconcile()
+        XCTAssertTrue(s.referencePending)
+        XCTAssertEqual(fw.releases, releases + 1, "keep trying the release")
+        XCTAssertEqual(fw.clears, clears, "without flushing the rules again")
+        fw.failRelease = false
+        s = engine.reconcile()
+        XCTAssertFalse(s.referencePending); XCTAssertNil(s.error); XCTAssertFalse(fw.held)
+        let n = fw.releases
+        engine.reconcile()
+        XCTAssertEqual(fw.releases, n)
+    }
+
+    func testReferenceIsNotReleasedWhileTheBlockIsStuck() {
+        _ = engine.start(seconds: 60, ownerUID: 501)
+        fw.failClear = true
+        let releases = fw.releases
+        clock += 61
+        engine.reconcile(); engine.reconcile()
+        XCTAssertEqual(fw.releases, releases); XCTAssertTrue(fw.held)
+    }
+
     func testUnverifiedIsNotReportedAsEnforced() {
         fw.verdict = .unverified("another tool owns the main ruleset")
         let s = engine.start(seconds: 600, ownerUID: 501)
@@ -172,7 +204,7 @@ final class EngineTests: XCTestCase {
 final class ServiceTests: XCTestCase {
     var fw = FakeFirewall(), store = FakeStore(), clock = 1_000_000.0
     lazy var engine = SessionEngine(firewall: fw, store: store, now: { self.clock })
-    lazy var service = HelperService(engine: engine)
+    lazy var service = HelperService(engine: engine, maintenance: { false })
     let ray = Caller(uid: 501, consoleUID: 501)
 
     func testBadDurationsAreRefusedWithoutCrashing() {
@@ -219,6 +251,15 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(round.session?.ownerUID, 501); XCTAssertTrue(round.enforced)
     }
 
+    func testNoStartDuringInstallOrUninstall() {
+        var busy = true
+        let guarded = HelperService(engine: engine, maintenance: { busy })
+        let s = guarded.start(seconds: 600, caller: ray)
+        XCTAssertNotNil(s.error); XCTAssertFalse(s.active); XCTAssertEqual(store.stored, .none)
+        busy = false
+        XCTAssertTrue(guarded.start(seconds: 600, caller: ray).active)
+    }
+
     func testStatusNeedsNoIdentity() {
         _ = service.start(seconds: 3000, caller: ray)
         XCTAssertTrue(service.status().active)
@@ -241,16 +282,23 @@ final class PFJudgeTests: XCTestCase {
     let info = "Status: Enabled for 0 days 00:01:02           Debug: Urgent\n\nState Table                          Total             Rate\n  current entries                        0\n"
     let siblings = "  com.apple/000.goquiet\n  com.apple/200.AirDrop\n  com.apple/250.ApplicationFirewall\n"
 
-    func judge(expected: String?? = .none, anchor: String?? = .none, main: String?? = .none, info: String?? = .none, siblings: String?? = .none) -> Enforcement {
-        PFRules.judge(expected: expected ?? rules, anchor: anchor ?? rules, main: main ?? self.main, info: info ?? self.info, siblings: siblings ?? self.siblings)
+    let interfaces = "en0\nlo0 (skip)\nutun3\n"
+
+    func judge(expected: String?? = .none, anchor: String?? = .none, main: String?? = .none, info: String?? = .none,
+               siblings: String?? = .none, interfaces: String?? = .none) -> Enforcement {
+        PFRules.judge(expected: expected ?? rules, anchor: anchor ?? rules, main: main ?? self.main, info: info ?? self.info,
+                      siblings: siblings ?? self.siblings, interfaces: interfaces ?? self.interfaces)
     }
     func isUnverified(_ e: Enforcement) -> Bool { if case .unverified = e { return true }; return false }
 
     func testAllGood() { XCTAssertEqual(judge(), .enforced) }
 
-    func testOrderAndSpacingDoNotMatter() {
-        let shuffled = rules.split(separator: "\n").reversed().map { "  " + $0.replacingOccurrences(of: " ", with: "  ") }.joined(separator: "\n")
-        XCTAssertEqual(judge(anchor: shuffled), .enforced)
+    func testSpacingDoesNotMatterButOrderDoes() {
+        let spaced = rules.split(separator: "\n").map { "  " + $0.replacingOccurrences(of: " ", with: "  ") }.joined(separator: "\n")
+        XCTAssertEqual(judge(anchor: spaced), .enforced)
+        // Reversed, the quick blocks come first and would also cut loopback and DHCP. Not what we wrote.
+        let reversed = rules.split(separator: "\n").reversed().joined(separator: "\n")
+        XCTAssertTrue(isUnverified(judge(anchor: reversed)))
     }
 
     func testOff() {
@@ -272,6 +320,9 @@ final class PFJudgeTests: XCTestCase {
         XCTAssertTrue(isUnverified(judge(main: "pass out quick all keep state\n" + main)), "an earlier quick pass wins")
         XCTAssertTrue(isUnverified(judge(siblings: "  com.apple/000.aaa\n  com.apple/000.goquiet\n")), "an anchor evaluated first")
         XCTAssertTrue(isUnverified(judge(siblings: .some(nil))))
+        XCTAssertTrue(isUnverified(judge(main: "anchor \"vpn\" all\n" + main)), "an earlier anchor we have not read")
+        XCTAssertTrue(isUnverified(judge(interfaces: "en0 (skip)\nlo0\n")), "pf told to skip a real interface")
+        XCTAssertTrue(isUnverified(judge(interfaces: .some(nil))))
     }
 
     func testRuleFileMatchesWhatTheTestsAssume() {

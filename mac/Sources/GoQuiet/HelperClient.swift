@@ -1,7 +1,5 @@
 import Foundation
 import AppKit
-import CryptoKit
-import Security
 import GoQuietShared
 
 /// Talks to the root helper over XPC. `nil` means the helper is not there.
@@ -54,30 +52,12 @@ final class HelperClient: @unchecked Sendable {
 }
 
 enum Installer {
-    /// The requirement the helper will hold every client to. A real signing identity gives
-    /// one that survives rebuilds; an ad-hoc build can only be pinned to this exact binary.
-    static func ownRequirement() -> String? {
-        var code: SecCode?
-        var staticCode: SecStaticCode?
-        var info: CFDictionary?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
-              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
-              SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess,
-              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let info = info as? [String: Any] else { return nil }
-        if let team = info[kSecCodeInfoTeamIdentifier as String] as? String, let id = info[kSecCodeInfoIdentifier as String] as? String,
-           team.allSatisfy({ $0.isLetter || $0.isNumber }) {
-            return "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\""
-        }
-        guard let cdhash = info[kSecCodeInfoUnique as String] as? Data else { return nil }
-        return "cdhash H\"\(cdhash.map { String(format: "%02x", $0) }.joined())\""
-    }
-
     /// Installs the helper behind one macOS password prompt.
     ///
     /// Nothing user-writable is run as root. The elevated command is the fixed text below,
-    /// made of system tools: it copies the helper into a root-only folder, checks the copy
-    /// against the hash sealed into this app's signature at build time, and only then runs it.
+    /// made of system tools: it copies the helper into a root-only folder, has `codesign`
+    /// check that copy against the pinned Developer ID identity, and only then runs it.
+    /// The identity is a constant (`GQ.helperRequirement`), not something this app reports about itself.
     static func install() async -> String? {
         let command: String
         switch rootCommand() {
@@ -105,17 +85,13 @@ enum Installer {
 
     /// The exact text that runs as root. `Go Quiet --print-install-command` prints it.
     static func rootCommand() -> Result<String, Refusal> {
+        // Friendly early answers. The checks that count are the ones root makes below.
+        guard CodeIdentity.satisfies(path: Bundle.main.bundlePath, requirement: GQ.clientRequirement) else {
+            return .failure(Refusal(message: "This copy of Go Quiet is not signed with the Developer ID of team \(GQ.teamID), so the helper would refuse to talk to it. Build with mac/scripts/build.sh."))
+        }
         guard let helper = Bundle.main.path(forAuxiliaryExecutable: "GoQuietHelper"),
-              let pinned = Bundle.main.object(forInfoDictionaryKey: "GQHelperSHA256") as? String,
-              pinned.count == 64, pinned.allSatisfy({ $0.isHexDigit }) else {
-            return .failure(Refusal(message: "This build has no pinned helper inside. Rebuild with mac/scripts/build.sh."))
-        }
-        guard let data = FileManager.default.contents(atPath: helper),
-              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == pinned.lowercased() else {
-            return .failure(Refusal(message: "The helper inside this app is not the one it was built with. Rebuild with mac/scripts/build.sh."))
-        }
-        guard let requirement = ownRequirement() else {
-            return .failure(Refusal(message: "This app's code signature is not valid, so the helper could not be told whom to trust. Rebuild with mac/scripts/build.sh."))
+              CodeIdentity.satisfies(path: helper, requirement: GQ.helperRequirement) else {
+            return .failure(Refusal(message: "The helper inside this app is missing or not signed as the Go Quiet helper. Build with mac/scripts/build.sh."))
         }
         func sh(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let command = [
@@ -123,10 +99,9 @@ enum Installer {
             "D=$(/usr/bin/mktemp -d /private/var/root/goquiet-install.XXXXXX)",
             "trap '/bin/rm -rf \"$D\"' EXIT",
             "/bin/cp \(sh(helper)) \"$D/helper\"",
-            "H=$(/usr/bin/shasum -a 256 \"$D/helper\" | /usr/bin/cut -d' ' -f1)",
-            "[ \"$H\" = \(sh(pinned.lowercased())) ] || { echo 'The helper changed after the app checked it. Nothing was installed.' >&2; exit 1; }",
+            "/usr/bin/codesign --verify --strict -R=\(sh(GQ.helperRequirement)) \"$D/helper\" || { echo 'The helper is not signed as the Go Quiet helper. Nothing was installed.' >&2; exit 1; }",
             "/bin/chmod 755 \"$D/helper\"",
-            "\"$D/helper\" --install \(sh(requirement))",
+            "\"$D/helper\" --install",
         ].joined(separator: "; ")
         return .success(command)
     }

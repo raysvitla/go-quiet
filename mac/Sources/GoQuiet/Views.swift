@@ -3,7 +3,7 @@ import GoQuietShared
 
 struct RootView: View {
     @EnvironmentObject var model: Model
-    private var dark: Bool { model.screen == .quiet || model.screen == .back }
+    private var dark: Bool { model.screen == .quiet || model.screen == .back || model.screen == .recovery }
 
     var body: some View {
         ZStack {
@@ -17,6 +17,7 @@ struct RootView: View {
             case .idle, .choosing, .setup: HomeView().transition(.opacity)
             case .quiet: QuietView().transition(.opacity.animation(T.ease(1.2).delay(0.5)))
             case .back: BackView().transition(.opacity.animation(T.out(0.9).delay(0.2)))
+            case .recovery: RecoveryView().transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,16 +61,6 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if model.status?.cleanupPending == true {
-                // Never hide this: the session is over but pf still holds the block.
-                Text("The session is over, but the block could not be removed yet. Go Quiet keeps trying. If the internet stays off, run the recovery command from the README.")
-                    .font(.sans(13, weight: 600)).foregroundStyle(T.ink)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(T.lime))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T.ink, lineWidth: 2))
-                    .frame(maxWidth: 560).padding(.bottom, 12)
-            }
             HistoryStrip().opacity(model.screen == .idle ? 1 : 0.25)
 
             HStack(spacing: 0) { T.see; T.hear; T.feel }.frame(height: 10)
@@ -170,7 +161,8 @@ struct QuietView: View {
             VStack(spacing: 6) {
                 Text(Format.clock(left)).font(.serif(46)).monospacedDigit().opacity(0.8)
                 if let session {
-                    Text("OFFLINE UNTIL \(Format.time(session.endsAt))").font(.sans(13, weight: 700, width: 80)).tracking(0.6).opacity(0.4)
+                    // Only claim "offline" when the helper has verified the block.
+                    Text("\(model.status?.enforced == true ? "OFFLINE" : "SESSION RUNS") UNTIL \(Format.time(session.endsAt))").font(.sans(13, weight: 700, width: 80)).tracking(0.6).opacity(0.4)
                 }
                 if session != nil, let status = model.status, !status.enforced {
                     Text(status.unverified.map { "the block could not be verified. \($0)." }
@@ -285,6 +277,39 @@ struct EscapeView: View {
                 .split(separator: " ").joined(separator: " ")
         }
         return norm(typed) == norm(GQ.earlyEndPhrase)
+    }
+}
+
+// MARK: - recovery
+
+/// The session is over but the helper could not confirm the block is gone. Shown until it can.
+struct RecoveryView: View {
+    @EnvironmentObject var model: Model
+    static let command = "sudo \(GQ.helperPath) --panic"
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("still offline").font(.serif(34)).opacity(0.85).padding(.top, 110)
+            Text("THE BLOCK IS STUCK").font(.heavy(56)).tracking(-2)
+            Text("The session is over, but the firewall rules could not be removed. Go Quiet is trying again every 2 seconds, and this screen closes by itself when it works.")
+                .font(.sans(16, weight: 500)).lineSpacing(3).opacity(0.85)
+                .multilineTextAlignment(.center).frame(maxWidth: 540)
+            Text("If it does not, open Terminal and run:").font(.sans(15, weight: 600)).padding(.top, 14)
+            Text(Self.command)
+                .font(.system(size: 14, design: .monospaced)).foregroundStyle(T.ink).textSelection(.enabled)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(T.lime))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(T.paper, lineWidth: 2))
+            Button("copy the command") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(Self.command, forType: .string)
+            }
+            .buttonStyle(PillStyle(fill: T.pink, hoverFill: T.lime, line: T.paper, gap: T.ink))
+            Text("A restart also clears it.").font(.serif(19)).opacity(0.5).padding(.top, 6)
+            Spacer()
+        }
+        .foregroundStyle(T.paper)
+        .frame(maxWidth: .infinity)
     }
 }
 

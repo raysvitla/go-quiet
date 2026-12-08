@@ -2,17 +2,18 @@
 
 Never run a long session to test. Never leave the Mac offline.
 
-## smoke (seconds)
+## smoke (about 7 seconds)
 
 ```sh
 cd mac && swift test
 ```
 
-32 unit tests, no root, no pf:
+38 unit tests, no root, no real pf, about 7 seconds:
 
 - the session engine with a fake firewall and clock: start and end, reboot mid-session, reboot after the end, corrupt or insane state, rules flushed mid-session, recovery by deleting the state file, cleanup that fails and is retried until verified, the pf reference release retried on its own, the escape hatch and its 60 second wait;
 - the service boundary: NaN, infinite, negative and huge durations, callers who are not the console user, escape-hatch calls from someone who is not the session owner, an oversized phrase, a status from an older helper, no start while an install or uninstall holds the lock;
 - the pf verdict (`PFRules.judge`) on texts in pfctl's output format: enforced, off (one direction only, partial rule, pf disabled, command failed) and unverified (extra rule, rules in the wrong order, replaced or conditional main ruleset, earlier quick pass, earlier anchor, skipped interface);
+- a stalled pfctl (`StallTests`): the real firewall code and engine run against a fake `pfctl` script whose rule flush hangs, once ignoring SIGTERM. The call is killed after its deadline, the session still ends, the stuck block is reported, and the next tick clears it. Also: both output pipes drained together, children reaped;
 - streak and "until 08:00" maths.
 
 Run before every commit. Logic belongs here, not in UI runs.

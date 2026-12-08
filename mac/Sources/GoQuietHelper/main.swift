@@ -5,6 +5,10 @@ import GoQuietShared
 // Go Quiet helper. Runs as root from launchd. It is the only part that touches pf,
 // and it does one thing: keep pf in line with the stored end time.
 
+func log(_ message: String) {
+    FileHandle.standardError.write(Data("\(ISO8601DateFormatter().string(from: Date())) goquiet-helper: \(message)\n".utf8))
+}
+
 /// The user logged in at the screen, or nil at the login window.
 func consoleUID() -> UInt32? {
     var uid: uid_t = 0
@@ -48,7 +52,7 @@ final class Session: NSObject, GoQuietHelperXPC {
 }
 
 final class Daemon: NSObject, NSXPCListenerDelegate {
-    private let engine = SessionEngine(firewall: PFFirewall(), store: FileStateStore())
+    private let engine = SessionEngine(firewall: PFFirewall(log: log), store: FileStateStore())
     private lazy var service = HelperService(engine: engine)
     /// Everything that reads or changes the session goes through this one queue.
     private let queue = DispatchQueue(label: "goquiet.engine")
@@ -159,7 +163,7 @@ enum Admin {
             throw PFError(description: "refusing to install: this binary is not signed as the Go Quiet helper of team \(GQ.teamID)")
         }
         try fm.createDirectory(atPath: "/Library/PrivilegedHelperTools", withIntermediateDirectories: true, attributes: rootDir)
-        let firewall = PFFirewall()
+        let firewall = PFFirewall(log: log)
 
         try underMaintenance {
             if let reason = quiet(firewall) { throw PFError(description: "not now: \(reason)") }
@@ -215,7 +219,7 @@ enum Admin {
         guard !fm.fileExists(atPath: GQ.statePath) else {
             print("FAILED: could not delete \(GQ.statePath)"); return false
         }
-        let firewall = PFFirewall()
+        let firewall = PFFirewall(log: log)
         guard firewall.retrying({ firewall.clear() }) else {
             print("FAILED: the session is cancelled, but the block rules are still loaded in pf.")
             print("Try again, or reboot: pf rules do not survive a restart and nothing will put them back.")
@@ -234,7 +238,7 @@ enum Admin {
     /// Removes the helper, but only once nothing is left for it to do. Until then the daemon
     /// (which keeps retrying) and this binary (the recovery tool) stay where they are.
     static func uninstall() -> Bool {
-        let firewall = PFFirewall()
+        let firewall = PFFirewall(log: log)
         do {
             return try underMaintenance {
                 if FileStateStore().load() != .none {

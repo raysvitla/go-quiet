@@ -1,38 +1,49 @@
 import Foundation
-import GoQuietShared
 
-func log(_ message: String) {
-    FileHandle.standardError.write(Data("\(ISO8601DateFormatter().string(from: Date())) goquiet-helper: \(message)\n".utf8))
+public struct PFError: Error, CustomStringConvertible {
+    public let description: String
+    public init(description: String) { self.description = description }
 }
 
-struct PFError: Error, CustomStringConvertible { let description: String }
+/// The only code that runs pfctl. Every call has a deadline and checks the exit status;
+/// nothing is assumed to have worked, and nothing is allowed to hang.
+public final class PFFirewall: Firewall {
+    /// Longest any single pfctl call may take before it is killed.
+    public static let defaultTimeout: TimeInterval = 10
 
-/// The only code that runs pfctl. Every call checks the exit status; nothing is assumed to have worked.
-final class PFFirewall: Firewall {
-    private let rulesPath = GQ.stateDir + "/rules.pf"
+    private let pfctlPath: String
+    private let timeout: TimeInterval
+    private let rulesPath: String
+    private let statesPendingPath: String
+    private let tokenPath: String
+    private let log: (String) -> Void
+
+    /// The defaults are the real thing. Tests pass a fake pfctl and a scratch folder.
+    public init(pfctlPath: String = "/sbin/pfctl", timeout: TimeInterval = PFFirewall.defaultTimeout,
+                stateDir: String = GQ.stateDir, statesPendingPath: String = GQ.statesPendingPath,
+                tokenPath: String = GQ.pfTokenPath, log: @escaping (String) -> Void = { _ in }) {
+        self.pfctlPath = pfctlPath; self.timeout = timeout
+        self.rulesPath = stateDir + "/rules.pf"
+        self.statesPendingPath = statesPendingPath; self.tokenPath = tokenPath; self.log = log
+    }
+
     /// Rules are (about to be) loaded and connections that already had pf state are not confirmed
     /// dropped yet. Kept on disk, so a daemon restart in between cannot forget it.
     private var statesPending: Bool {
-        get { FileManager.default.fileExists(atPath: GQ.statesPendingPath) }
+        get { FileManager.default.fileExists(atPath: statesPendingPath) }
         set {
-            if newValue { FileManager.default.createFile(atPath: GQ.statesPendingPath, contents: nil) }
-            else { try? FileManager.default.removeItem(atPath: GQ.statesPendingPath) }
+            if newValue { FileManager.default.createFile(atPath: statesPendingPath, contents: nil) }
+            else { try? FileManager.default.removeItem(atPath: statesPendingPath) }
         }
     }
     private var lastLogged = ""
 
-    private struct Result { let code: Int32; let out: String; let err: String; var ok: Bool { code == 0 } }
+    private typealias Result = Subprocess.Result
 
     private func pfctl(_ args: [String]) -> Result {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/sbin/pfctl")
-        p.arguments = args
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out; p.standardError = err
-        do { try p.run() } catch { return Result(code: -1, out: "", err: "\(error)") }
-        let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return Result(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self))
+        let result = Subprocess.run(pfctlPath, args, timeout: timeout)
+        if result.timedOut { note("pfctl \(args.joined(separator: " ")) timed out after \(Int(timeout)) s and was killed") }
+        return result
     }
 
     private func note(_ message: String) {
@@ -40,7 +51,7 @@ final class PFFirewall: Firewall {
     }
 
     private func writeRules() throws {
-        try FileManager.default.createDirectory(atPath: GQ.stateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: (rulesPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if (try? String(contentsOfFile: rulesPath, encoding: .utf8)) != PFRules.text {
             try PFRules.text.write(toFile: rulesPath, atomically: true, encoding: .utf8)
         }
@@ -60,7 +71,7 @@ final class PFFirewall: Firewall {
         return info.ok && info.out.split(separator: "\n").contains { $0.hasPrefix("Status: Enabled") }
     }
 
-    func enforcement() -> Enforcement {
+    public func enforcement() -> Enforcement {
         func out(_ r: Result) -> String? { r.ok ? r.out : nil }
         let verdict = PFRules.judge(
             expected: expectedRules(),
@@ -76,7 +87,7 @@ final class PFFirewall: Firewall {
         return .enforced
     }
 
-    func apply() throws {
+    public func apply() throws {
         try writeRules()
         let before = loadedRules(GQ.pfAnchor)
         let alreadyLoaded = before.ok && expectedRules().map { PFRules.ruleList($0) == PFRules.ruleList(before.out) } == true
@@ -96,13 +107,13 @@ final class PFFirewall: Firewall {
     private func holdEnableReference() throws {
         if let stored = storedToken, pfEnabled, tokenIsLive(stored) != false { return }
         // No token, pf is off, or pf no longer knows our token: the old one is worthless.
-        try? FileManager.default.removeItem(atPath: GQ.pfTokenPath)
+        try? FileManager.default.removeItem(atPath: tokenPath)
         let on = pfctl(["-E"])
         guard on.ok, let token = (on.out + "\n" + on.err).split(separator: "\n").first(where: { $0.hasPrefix("Token") })?
             .split(separator: ":").last?.trimmingCharacters(in: .whitespaces), !token.isEmpty else {
             throw PFError(description: "pfctl could not enable pf: \(on.err)")
         }
-        do { try token.write(toFile: GQ.pfTokenPath, atomically: true, encoding: .utf8) }
+        do { try token.write(toFile: tokenPath, atomically: true, encoding: .utf8) }
         catch {
             _ = pfctl(["-X", token])     // a reference we cannot record is one we could never release
             throw PFError(description: "could not record the pf enable token: \(error)")
@@ -111,7 +122,7 @@ final class PFFirewall: Firewall {
     }
 
     private var storedToken: String? {
-        let t = (try? String(contentsOfFile: GQ.pfTokenPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = (try? String(contentsOfFile: tokenPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         return t?.isEmpty == false ? t : nil
     }
 
@@ -142,10 +153,10 @@ final class PFFirewall: Firewall {
     }
 
     /// Read-only: is every Go Quiet anchor empty right now?
-    func rulesGone() -> Bool { ([GQ.pfAnchor] + GQ.pfLegacyAnchors).allSatisfy(anchorEmpty) }
+    public func rulesGone() -> Bool { ([GQ.pfAnchor] + GQ.pfLegacyAnchors).allSatisfy(anchorEmpty) }
 
     /// True only when every Go Quiet anchor was read back and found empty.
-    func clear() -> Bool {
+    public func clear() -> Bool {
         for anchor in [GQ.pfAnchor] + GQ.pfLegacyAnchors {
             let flush = pfctl(["-a", anchor, "-F", "all"])
             guard anchorEmpty(anchor) else {
@@ -159,23 +170,23 @@ final class PFFirewall: Firewall {
     }
 
     /// True only when pf no longer holds our reference. The token file stays until then.
-    func releaseReference() -> Bool {
+    public func releaseReference() -> Bool {
         guard let token = storedToken else {
-            try? FileManager.default.removeItem(atPath: GQ.pfTokenPath)
-            return !FileManager.default.fileExists(atPath: GQ.pfTokenPath)
+            try? FileManager.default.removeItem(atPath: tokenPath)
+            return !FileManager.default.fileExists(atPath: tokenPath)
         }
         let release = pfctl(["-X", token])
         guard release.ok || tokenIsLive(token) == false else {
             note("could not release pf enable token \(token), will retry: \(release.err)")
             return false
         }
-        try? FileManager.default.removeItem(atPath: GQ.pfTokenPath)
+        try? FileManager.default.removeItem(atPath: tokenPath)
         note("pf enable reference released")
-        return !FileManager.default.fileExists(atPath: GQ.pfTokenPath)
+        return !FileManager.default.fileExists(atPath: tokenPath)
     }
 
     /// For the command line: try a few times, then say what really happened.
-    func retrying(_ step: () -> Bool) -> Bool {
+    public func retrying(_ step: () -> Bool) -> Bool {
         let attempts = 5
         for i in 0..<attempts {
             if step() { return true }
